@@ -1,0 +1,15 @@
+{
+  "prices_as_of": "2026-12-30, OpenRouter decision model list",
+  "price_unit": "US dollars per 1 million input tokens; output tokens are free on all of these",
+  "models": [
+    {"id": "typesafe/jev-1.16", "price_per_m_input": 0.021, "context": 262144, "jobs": "all"},
+    {"id": "typesafe/jev-1.14", "price_per_m_input": 0.042, "context": 262144, "jobs": "all"},
+    {"id": "cloudflare/clef-2", "price_per_m_input": 0.24, "context": 65536, "jobs": "all"},
+    {"id": "cloudflare/clef-flash", "price_per_m_input": 0.038, "context": 24576, "jobs": "all"},
+    {"id": "openai/gpt-6-luna-decisions", "price_per_m_input": 0.10, "context": 1050000, "jobs": "all"},
+    {"id": "google/gemini-decision-2", "price_per_m_input": 0.10, "context": 262144, "jobs": "all"},
+    {"id": "perplexity/pplx-decider-v1.3:free", "price_per_m_input": 0.0, "context": 262144, "jobs": "all"},
+    {"id": "liquid/d1.3", "price_per_m_input": 0.02, "context": 65536, "jobs": "all"},
+    {"id": "perplexity/guardian-1-decider", "price_per_m_input": 0.02, "context": 262144, "jobs": ["guardrails"]}
+  ]
+}
