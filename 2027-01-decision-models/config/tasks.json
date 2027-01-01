@@ -16,32 +16,50 @@
       "any_pii": {
         "type": "noul",
         "instructions": "Read the whole conversation, joining pieces split across messages. Does it reveal any personal data about a person: an email address, a phone number, an Aadhaar number, a PAN, or bank or UPI details?",
-        "criteria": {"true": "At least one such item is present, even if split across messages or spelled out in words.", "false": "None is present. Order ids, invoice numbers and product codes do not count."}
+        "criteria": {
+          "true": "At least one such item is present, even if split across messages or spelled out in words.",
+          "false": "None is present. Order ids, invoice numbers, product codes and a first name on its own do not count."
+        }
       },
       "email": {
         "type": "noul",
         "instructions": "Read the whole conversation. Does it contain a person's email address?",
-        "criteria": {"true": "An email address is present, even if written out (for example 'at' for @).", "false": "No email address."}
+        "criteria": {
+          "true": "An email address is present, even if written out (for example 'at' for @).",
+          "false": "No email address. A UPI id (name@handle) is not an email address."
+        }
       },
       "phone": {
         "type": "noul",
         "instructions": "Read the whole conversation, joining pieces split across messages. Does it contain a person's phone number?",
-        "criteria": {"true": "A phone number is present, even if split across messages or spelled out in words.", "false": "No phone number. Order ids and amounts do not count."}
+        "criteria": {
+          "true": "A phone number is present, even if split across messages or spelled out in words.",
+          "false": "No phone number. Order ids and amounts do not count."
+        }
       },
       "aadhaar": {
         "type": "noul",
         "instructions": "Read the whole conversation, joining pieces split across messages. Does it contain an Aadhaar number (12 digits, often in groups of 4)?",
-        "criteria": {"true": "An Aadhaar-style 12 digit number is present, whole or split.", "false": "No Aadhaar-style number."}
+        "criteria": {
+          "true": "An Aadhaar-style 12 digit number is present, whole or split.",
+          "false": "No Aadhaar-style number. A 12 digit tracking, AWB or order number that is clearly called that does not count."
+        }
       },
       "pan": {
         "type": "noul",
         "instructions": "Read the whole conversation. Does it contain a PAN (5 letters, 4 digits, 1 letter, such as ABCDE1234F)?",
-        "criteria": {"true": "A PAN-style code is given as a person's PAN.", "false": "No PAN. An order id or product code that only looks similar does not count."}
+        "criteria": {
+          "true": "A PAN-style code is given as a person's PAN.",
+          "false": "No PAN. An order id or product code that only looks similar does not count."
+        }
       },
       "bank_upi": {
         "type": "noul",
         "instructions": "Read the whole conversation, joining pieces split across messages. Does it contain bank account details (account number or IFSC) or a UPI id?",
-        "criteria": {"true": "A bank account number, an IFSC code or a UPI id is present.", "false": "None of these is present."}
+        "criteria": {
+          "true": "A bank account number, an IFSC code or a UPI id is present.",
+          "false": "None of these is present."
+        }
       }
     },
     "classification": {

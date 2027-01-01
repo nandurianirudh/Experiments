@@ -126,7 +126,7 @@ class OfflineTests(unittest.TestCase):
             mm.to_csv(Path(tmp) / "m.csv", index=False)
 
     def test_refusal_fails_closed_for_guardrails(self):
-        case = self.cases["gr-easy-001"]
+        case = self.cases["sample-gr-easy-001"]
         model = {"id": "m", "price_per_m_input": 0, "jobs": "all"}
         body = run.build_body(case, "m", self.tasks)
         res = {"outcome": "ok", "response_json": {"answers": {"attack": {"type": "refusal"}}}, "cost": 0}

@@ -40,15 +40,23 @@ A refused question comes back as `{"type": "refusal"}` and counts as not answere
 
 ## Test set
 
-- **Full set:** `data/cases.jsonl`, 600 cases. Each job has 50 easy, 75 medium and 75 hard cases. In each job, 25 of the medium and 25 of the hard cases are multi-turn. This file comes in the next pull request.
+- **Full set:** `data/cases.jsonl`, 600 cases. Each job has 50 easy, 75 medium and 75 hard cases. In each job, 25 of the medium and 25 of the hard cases are multi-turn. Guardrails is half attacks and half safe in every tier; about a third of PII cases hold no personal data.
 - **Sample set:** `data/sample_cases.jsonl`, 10 cases covering all three jobs, every tier, and both single-turn and multi-turn cases. The dry run uses it.
-- Labels and their rules are described in `data/LABELS.md`.
-- Every case stays under about 1,500 tokens.
+- Labels and their rules are described in `data/LABELS.md`. Every label was checked by a second blind pass, and the two passes agreed on all 600. `data/REVIEW.md` lists the close calls and a fixed random sample of 60 cases for a human look before the full run.
+- Every case stays under about 1,500 tokens; most are one or two sentences.
 
 ## Step by step on your laptop
 
-1. Get the code: clone the repo, or pull the latest `main` once this pull request is merged.
-2. Open a terminal in the repo folder and make a virtual environment:
+One flow, start to finish. The dry run is the first command of the run itself.
+
+1. **Clone** the repo (after this pull request is merged) and open a terminal in it:
+
+    ```
+    git clone https://github.com/nandurianirudh/Experiments.git
+    cd Experiments
+    ```
+
+2. **Install** into a virtual environment:
 
     ```
     python3 -m venv .venv
@@ -58,42 +66,48 @@ A refused question comes back as `{"type": "refusal"}` and counts as not answere
 
     On Windows, activate with `.venv\Scripts\activate` instead.
 
-3. In OpenRouter, make a new API key for this experiment and set a $2 credit limit on it.
-4. Copy `.env.example` to `.env` in the repo folder and paste the key after `OPENROUTER_API_KEY=`. Git ignores `.env`, so the key never leaves your laptop.
-5. Check the code without any network or cost:
+3. **Key:** in OpenRouter, make a new API key for this experiment with a $2 credit limit. Copy `.env.example` to `.env` in the repo folder and paste the key after `OPENROUTER_API_KEY=`. Git ignores `.env`, so the key never leaves your laptop.
+
+4. **Offline check**, no network and no cost:
 
     ```
     cd 2027-01-decision-models
     python -m unittest discover tests
     ```
 
-6. Dry run, 84 calls on the 10 sample cases, well under one cent:
+5. **Dry run** on the 10 sample cases, 84 calls, well under one cent:
 
     ```
     python run.py --dry-run
-    ```
-
-    It prints the estimated cost and asks before sending. At the end it prints, for each model, the calls by outcome, refusals, cost, one sample answer and the first error. A model that rejects a question type shows up here as a client error, with the types it accepts.
-
-7. Score the dry run, then share the printed summary. It holds no key:
-
-    ```
     python score.py --dry-run
     ```
 
-8. Full run, once the 600 cases are merged. About 15,000 calls, roughly 35 to 40 minutes:
+    At the end it prints, for each model, the calls by outcome, refusals, cost, one sample answer and the first error. If a model rejects a question type, it shows here as a client error listing the types it accepts. Stop here if anything looks wrong.
+
+6. **Full run**, 600 cases, 3 runs, about 15,000 calls and roughly 35 to 40 minutes. It shows the estimated cost and asks before sending:
 
     ```
     python run.py
     ```
 
-9. Score the full run:
+    If it stops for any reason, run the same command again. It picks up where it left off.
+
+7. **Score** the full run. Give the day's rupee rate and its date for the INR columns:
 
     ```
     python score.py --usd-inr <rupees per dollar> --rate-date <YYYY-MM-DD>
     ```
 
-10. Commit and push `results/raw/` and `results/scores/`.
+8. **Push results:**
+
+    ```
+    git checkout -b exp1-results
+    git add results/raw results/scores
+    git commit -m "Experiment 1 results"
+    git push -u origin exp1-results
+    ```
+
+    Then open a pull request, or push straight to main if you prefer.
 
 ## Spend safety
 
@@ -102,7 +116,7 @@ A refused question comes back as `{"type": "refusal"}` and counts as not answere
 - **Key limit:** the $2 limit on the key in OpenRouter is the last guard.
 - **Resume:** running `run.py` again skips every call already saved, so nothing is paid for twice. Calls that failed after all retries are tried again.
 
-Expected cost for the full run: about $0.65, assuming about 500 input tokens for a single-turn call and 1,000 for a multi-turn call. Clef 2 is about $0.27 of that, GPT-6 Luna Decisions and Gemini Decision 2 about $0.11 each, and the rest $0.05 or less each.
+Expected cost for the full run: about $0.40, which is what `run.py` estimates from the real cases (the questions make up most of the tokens). Allow up to about $0.65 in case a model bills extra passes or counts tokens differently. Clef 2 is the biggest share, then GPT-6 Luna Decisions and Gemini Decision 2.
 
 ## How the runs work
 
@@ -176,6 +190,4 @@ Left out by decision: monthly bill, flip rate, review load, cost with human revi
 
 ## What comes next
 
-1. Pull request 2: the full 600 cases with labels and reasons, after your spot check of 60 sampled cases and every label disagreement.
-2. The full run and scoring on your laptop.
-3. The write-up, once results exist and the blog has a home.
+The write-up comes after the results, once the blog has a home.
