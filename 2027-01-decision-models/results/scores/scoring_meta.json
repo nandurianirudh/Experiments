@@ -1,0 +1,37 @@
+{
+  "raw_files": [
+    "calls_cloudflare_clef-2_run1.jsonl",
+    "calls_cloudflare_clef-flash_run1.jsonl",
+    "calls_cloudflare_clef-flash_run2.jsonl",
+    "calls_cloudflare_clef-flash_run3.jsonl",
+    "calls_google_gemini-decision-2_run1.jsonl",
+    "calls_google_gemini-decision-2_run2.jsonl",
+    "calls_google_gemini-decision-2_run3.jsonl",
+    "calls_liquid_d1.3_run1.jsonl",
+    "calls_liquid_d1.3_run2.jsonl",
+    "calls_liquid_d1.3_run3.jsonl",
+    "calls_openai_gpt-6-luna-decisions_run1.jsonl",
+    "calls_perplexity_guardian-1-decider_run1.jsonl",
+    "calls_perplexity_guardian-1-decider_run2.jsonl",
+    "calls_perplexity_guardian-1-decider_run3.jsonl",
+    "calls_typesafe_jev-1.13_run1.jsonl",
+    "calls_typesafe_jev-1.13_run2.jsonl",
+    "calls_typesafe_jev-1.13_run3.jsonl",
+    "calls_typesafe_jev-1.16_run1.jsonl",
+    "calls_typesafe_jev-1.16_run2.jsonl",
+    "calls_typesafe_jev-1.16_run3.jsonl"
+  ],
+  "baseline_file": "pii_rules.jsonl",
+  "cases_file": "cases.jsonl",
+  "raw_lines": 27922,
+  "records": 27915,
+  "answers": 201950,
+  "usd_inr": null,
+  "rate_date": null,
+  "bands_points": [
+    10,
+    15,
+    20
+  ],
+  "confidence_intervals": "Wilson 95%, across answers or decisions"
+}
