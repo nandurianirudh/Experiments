@@ -209,45 +209,154 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(action["pred"], "block")
         self.assertFalse(action["correct"])
 
+    def _write_run1(self, raw: Path, cost_per_call: float) -> None:
+        for m in run.load_models():
+            with (raw / f"calls_{run.model_slug(m['id'])}_run1.jsonl").open("w") as f:
+                for c in self.sample.values():
+                    if not run.model_runs_job(m, c["job"]):
+                        continue
+                    for st in run.stages_for(c):
+                        f.write(json.dumps({"model_requested": m["id"], "run": 1, "case_id": c["case_id"],
+                                            "stage": st, "job": c["job"], "cost": cost_per_call,
+                                            "outcome": "ok"}) + "\n")
+
+    def _gate(self, tmp: str) -> str:
+        out = Path(tmp, "gh_output")
+        out.write_text("")
+        argv = ["gate.py", "--results-dir", tmp, "--github-output", str(out), "--cases", str(HERE / "data" / "sample_cases.jsonl")]
+        with mock.patch.object(sys, "argv", argv):
+            gate.main()
+        return out.read_text()
+
     def test_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp, "raw")
             raw.mkdir()
-            for m in run.load_models():
-                with (raw / f"calls_{run.model_slug(m['id'])}_run1.jsonl").open("w") as f:
-                    f.write(json.dumps({"cost": 0.001, "outcome": "ok"}) + "\n")
-            out = Path(tmp, "gh_output")
-            with mock.patch.object(sys, "argv", ["gate.py", "--results-dir", tmp, "--github-output", str(out)]):
-                gate.main()
-            self.assertIn("proceed=true", out.read_text())
+            self._write_run1(raw, 0.0001)
+            self.assertIn("proceed=true", self._gate(tmp))
             # Clef 2 runs once, so its run 1 cost is its whole cost: 0.5 is above its cap.
             with (raw / f"calls_{run.model_slug('cloudflare/clef-2')}_run1.jsonl").open("a") as f:
-                f.write(json.dumps({"cost": 0.5, "outcome": "ok"}) + "\n")
-            out.write_text("")
-            with mock.patch.object(sys, "argv", ["gate.py", "--results-dir", tmp, "--github-output", str(out)]):
-                gate.main()
-            self.assertIn("proceed=false", out.read_text())
+                f.write(json.dumps({"model_requested": "cloudflare/clef-2", "run": 1, "case_id": "x", "stage": "pii",
+                                    "job": "pii", "cost": 0.5, "outcome": "ok"}) + "\n")
+            self.assertIn("proceed=false", self._gate(tmp))
 
-    def test_runs_per_model(self):
+    def test_gate_stops_when_run1_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp, "raw")
+            raw.mkdir()
+            self._write_run1(raw, 0.0001)
+            path = raw / f"calls_{run.model_slug('liquid/d1.3')}_run1.jsonl"
+            lines = path.read_text().splitlines()
+            path.write_text("\n".join(lines[:-2]) + "\n")
+            self.assertIn("proceed=false", self._gate(tmp))
+
+    def test_whole_pipeline_with_refusals_blocks_and_failed_calls(self):
+        """run.py, resume, gate and score.py end to end on the sample cases, with the messy answers a real run gets."""
         index = case_index(self.sample)
+        calls = Counter()
+        state = {"flaky": True}
 
         def handler(request):
             body = json.loads(request.content)
-            return httpx.Response(200, json={
-                "id": "r", "model": body["model"], "provider": "test", "answers": fake_answers(body, index),
-                "usage": {"input_tokens": 400, "output_tokens": 0, "cost": 0.00001}})
+            key = (body["model"], body["state"]["latest_user_message"], tuple(body["questions"]))
+            calls[key] += 1
+            model = body["model"]
+            if model == "google/gemini-decision-2" and "language" in body["questions"] and "rule_override" in body["questions"]:
+                return httpx.Response(400, json={"error": {"message": "Input blocked: the prompt contains sensitive words that violate Google's Generative AI Prohibited Use policy."}})
+            if model == "liquid/d1.3" and set(body["questions"]) == {"action", "language"} and state["flaky"]:
+                return httpx.Response(429, json={"error": {"message": "Rate limit exceeded"}})
+            answers = fake_answers(body, index)
+            if model == "openai/gpt-6-luna-decisions":
+                answers = {k: {"type": "refusal"} for k in answers}
+            return httpx.Response(200, json={"id": "r", "model": model, "provider": "test", "answers": answers,
+                                             "usage": {"input_tokens": 400, "output_tokens": 0, "cost": 0.00001}})
 
-        once = {m["id"] for m in run.load_models() if m["runs"] == 1}
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": FAKE_KEY}), \
                 mock.patch.object(run, "DecisionsClient", mock_client_factory(handler)):
-            with mock.patch.object(sys, "argv", ["run.py", "--dry-run", "--yes", "--run-list", "2,3", "--results-dir", tmp]):
-                run.main()
-            made = {p.name for p in Path(tmp, "dryrun").glob("calls_*.jsonl")}
-        for m in run.load_models():
-            for r in (2, 3):
-                name = f"calls_{run.model_slug(m['id'])}_run{r}.jsonl"
-                self.assertEqual(name in made, m["id"] not in once, name)
+            for run_list in ("1", "1", "2,3"):
+                with mock.patch.object(sys, "argv", ["run.py", "--dry-run", "--yes", "--run-list", run_list, "--results-dir", tmp]):
+                    run.main()
+                state["flaky"] = False  # the resume gets through
+            dry = Path(tmp, "dryrun")
+            lines = [json.loads(l) for p in dry.glob("calls_*.jsonl") for l in p.read_text().splitlines()]
+            self.assertTrue(any(r["outcome"] == "failed" for r in lines))
+            self.assertTrue(any(r["outcome"] == "client_error" for r in lines))
+            # Clef 2 and GPT-6 run once; everything else three times.
+            runs_by_model = {}
+            for r in lines:
+                runs_by_model.setdefault(r["model_requested"], set()).add(r["run"])
+            for m in run.load_models():
+                self.assertEqual(runs_by_model[m["id"]], set(range(1, m["runs"] + 1)), m["id"])
+            # Gate on run 1, with the failed calls retried by the resume.
+            raw = Path(tmp, "raw")
+            raw.mkdir()
+            for p in dry.glob("calls_*_run1.jsonl"):
+                (raw / p.name).write_text(p.read_text())
+            self.assertIn("proceed=true", self._gate(tmp))
+            with mock.patch.object(sys, "argv", ["score.py", "--dry-run", "--results-dir", tmp]):
+                score.main()
+            import pandas as pd
+            out = Path(tmp, "dryrun_scores")
+            calls_csv = pd.read_csv(out / "calls.csv")
+            self.assertFalse(calls_csv.duplicated(["model", "run", "case_id", "stage"]).any())
+            self.assertFalse((calls_csv["outcome"] == "failed").any())
+            mm = pd.read_csv(out / "model_metrics_by_stage.csv")
+            gem = mm[(mm["model"] == "google/gemini-decision-2") & (mm["stage"] == "guardrails")].iloc[0]
+            self.assertGreater(gem["provider_blocked"], 0)
+            luna = mm[(mm["model"] == "openai/gpt-6-luna-decisions") & (mm["stage"] == "routing")].iloc[0]
+            self.assertEqual(luna["accuracy"], 0.0)
+            self.assertGreater(luna["refusals"], 0)
+            lang = pd.read_csv(out / "language_metrics.csv")
+            self.assertIn("unanswered", lang.columns)
+            # Cost totals count every line, failed attempts included.
+            biz = pd.read_csv(out / "business_metrics.csv")
+            self.assertAlmostEqual(biz["total_cost_usd"].sum(), sum(float(r["cost"] or 0) for r in lines), places=9)
+
+    def test_workflow_jobs_install_what_they_run(self):
+        """Every workflow job that runs our Python installs requirements first, and a piped step can't hide a crash."""
+        text = (HERE.parent / ".github" / "workflows" / "run-experiment.yml").read_text()
+        jobs = text.split("\njobs:\n", 1)[1]
+        import re
+        blocks = re.split(r"\n(?=  [a-z0-9_-]+:\n)", "\n" + jobs)
+        for block in blocks:
+            name = block.strip().split(":", 1)[0]
+            if re.search(r"python3? (run|gate|score|baseline)\.py|import run", block):
+                self.assertIn("pip install -r", block, name)
+            for step in block.split("- name:"):
+                if "| tee" in step:
+                    self.assertTrue("set -o pipefail" in step or "PIPESTATUS" in step, (name, step[:60]))
+
+    def test_credit_errors_count_as_failed_and_stop_the_run(self):
+        def handler(request):
+            return httpx.Response(402, json={"error": {"message": "Insufficient credits"}})
+
+        client = mock_client_factory(handler)(FAKE_KEY)
+        result = client.decide({"model": "m", "state": {}, "questions": {}})
+        self.assertEqual(result["outcome"], "failed")
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": FAKE_KEY}), \
+                mock.patch.object(run, "DecisionsClient", mock_client_factory(handler)):
+            with mock.patch.object(sys, "argv", ["run.py", "--dry-run", "--yes", "--concurrency", "1",
+                                                 "--models", "typesafe/jev-1.16", "--results-dir", tmp]):
+                with self.assertRaises(SystemExit) as stop:
+                    run.main()
+            self.assertEqual(stop.exception.code, 3)
+            lines = Path(tmp, "dryrun", "calls_typesafe_jev-1.16_run1.jsonl").read_text().splitlines()
+            self.assertLess(len(lines), 24)
+
+    def test_other_server_errors_are_retried(self):
+        seen = {"n": 0}
+
+        def handler(request):
+            seen["n"] += 1
+            if seen["n"] == 1:
+                return httpx.Response(520, text="web server error")
+            return httpx.Response(200, json={"answers": {}, "usage": {"cost": 0.0}})
+
+        result = mock_client_factory(handler)(FAKE_KEY).decide({"model": "m", "state": {}, "questions": {}})
+        self.assertEqual(result["outcome"], "ok")
+        self.assertEqual(result["retries"], 1)
 
     def test_checksums(self):
         self.assertTrue(baseline.luhn_ok("4111111111111111"))

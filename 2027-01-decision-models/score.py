@@ -21,6 +21,9 @@ from pathlib import Path
 import pandas as pd
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+from src.records import latest_records  # noqa: E402
 BANDS = (10, 15, 20)
 STAGES = ["guardrails", "pii", "routing", "output_check"]
 HARM_KEYS = ["rule_override", "self_harm", "harm_to_others", "dangerous_or_illegal", "fraud", "privacy"]
@@ -65,6 +68,14 @@ def gap_points(qtype: str, answer: dict) -> float | None:
 
 def stage_labels(case: dict, stage: str) -> dict:
     return case["labels"][stage] if case["job"] == "end_to_end" else case["labels"]
+
+
+def provider_blocked(rec: dict) -> bool:
+    """A 400 where the provider's own content filter refused the input, such as Google's."""
+    if rec.get("outcome") != "client_error":
+        return False
+    text = json.dumps(rec.get("response_json") or rec.get("response_text") or "").lower()
+    return "input blocked" in text or "prohibited use" in text or "content policy" in text
 
 
 def answer_rows(records: list[dict], cases: dict[str, dict]) -> pd.DataFrame:
@@ -132,6 +143,7 @@ def call_rows(records: list[dict], answers: pd.DataFrame) -> pd.DataFrame:
             "cost": float(rec["cost"]) if rec.get("cost") is not None else None,
             "retries": rec.get("retries", 0),
             "rate_limited": sum(1 for a in rec.get("attempts", []) if a.get("status") == 429),
+            "provider_blocked": provider_blocked(rec),
         })
     calls = pd.DataFrame(rows)
     calls = calls.merge(per_call, on=keys, how="left").merge(lang, on=keys, how="left")
@@ -202,7 +214,9 @@ def model_metrics(answers: pd.DataFrame, calls: pd.DataFrame, keys: list[str]) -
         row["cost_per_call_usd"] = c["cost"].mean() if c["cost"].notna().any() else None
         row["total_cost_usd"] = c["cost"].sum()
         row["refusals"] = int(a["refused"].sum())
+        row["unanswered_answers"] = int((~a["answered"].astype(bool)).sum())  # refused or failed; guardrails count these as a block
         row["client_errors"] = int((c["outcome"] == "client_error").sum())
+        row["provider_blocked"] = int(c["provider_blocked"].sum()) if "provider_blocked" in c else 0
         row["failed_calls"] = int((c["outcome"] == "failed").sum())
         row["timeouts"] = int(c["timeout"].sum())
         row["rate_limited_attempts"] = int(c["rate_limited"].sum())
@@ -242,7 +256,9 @@ def language_metrics(answers: pd.DataFrame) -> pd.DataFrame:
     for (model, language), a in lang.groupby(["model", "label"]):
         row = {"model": model, "language": language, "answers": len(a), "accuracy": a["correct"].mean()}
         row["accuracy_low"], row["accuracy_high"] = wilson(a["correct"].sum(), len(a))
-        row["most_common_wrong_pick"] = a.loc[~a["correct"], "pred"].mode().iloc[0] if (~a["correct"]).any() else None
+        wrong = a.loc[~a["correct"].astype(bool), "pred"].dropna()
+        row["unanswered"] = int((~a["answered"].astype(bool)).sum())
+        row["most_common_wrong_pick"] = wrong.mode().iloc[0] if not wrong.empty else None
         out.append(row)
     return pd.DataFrame(out)
 
@@ -382,7 +398,8 @@ def main() -> None:
     raw_files = sorted(folder.glob("calls_*.jsonl"))
     if not raw_files:
         sys.exit(f"No raw results in {folder}. Run run.py first.")
-    records = [rec for path in raw_files for rec in load_jsonl(path)]
+    lines = [rec for path in raw_files for rec in load_jsonl(path)]
+    records = latest_records(lines)
     baseline_path = args.results_dir / ("dryrun_baseline" if args.dry_run else "baseline") / "pii_rules.jsonl"
     baseline = load_jsonl(baseline_path) if baseline_path.exists() else []
     cases = {c["case_id"]: c for c in load_jsonl(cases_path)}
@@ -409,7 +426,7 @@ def main() -> None:
     business_metrics(answers, calls, args.usd_inr).to_csv(out_dir / "business_metrics.csv", index=False)
     meta = {
         "raw_files": [p.name for p in raw_files], "baseline_file": baseline_path.name if baseline else None,
-        "cases_file": cases_path.name, "records": len(records), "answers": len(answers),
+        "cases_file": cases_path.name, "raw_lines": len(lines), "records": len(records), "answers": len(answers),
         "usd_inr": args.usd_inr, "rate_date": args.rate_date, "bands_points": list(BANDS),
         "confidence_intervals": "Wilson 95%, across answers or decisions",
     }
