@@ -29,6 +29,11 @@ on:
         required: false
         default: ""
         type: string
+      reuse_run1_from:
+        description: "Optional, full mode: run ID of an earlier run whose run 1 results to reuse, so run 1 is not paid again (the long number after /runs/ in that run's web address; results are kept 7 days)"
+        required: false
+        default: ""
+        type: string
 
 permissions: {}
 
@@ -39,6 +44,8 @@ concurrency:
 env:
   EXPERIMENT: ${{ inputs.experiment }}
   MODE: ${{ inputs.mode }}
+  REUSE_RUN1_FROM: ${{ inputs.reuse_run1_from }}
+  MODELS: ${{ inputs.models }}
 
 jobs:
   owner-check:
@@ -76,6 +83,14 @@ jobs:
           fi
           if ! [[ "$MODELS" =~ ^[A-Za-z0-9._:/~\ -]*$ ]]; then
             echo "::error::Model ids may only hold letters, digits and . _ : / ~ -"
+            exit 1
+          fi
+          if ! [[ "$REUSE_RUN1_FROM" =~ ^[0-9]*$ ]]; then
+            echo "::error::Reuse run 1 from must be a run ID, digits only (the long number after /runs/ in the run's web address)."
+            exit 1
+          fi
+          if [ -n "$REUSE_RUN1_FROM" ] && [ "$MODE" != "full" ]; then
+            echo "::error::Reuse run 1 from works only in full mode."
             exit 1
           fi
 
@@ -117,6 +132,7 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -138,6 +154,15 @@ jobs:
       - name: Install requirements
         run: pip install -r "$EXPERIMENT/requirements.txt"
 
+      - name: Reuse run 1 results from an earlier run
+        if: env.REUSE_RUN1_FROM != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: raw-run1-${{ matrix.slug }}
+          run-id: ${{ inputs.reuse_run1_from }}
+          github-token: ${{ github.token }}
+          path: ${{ inputs.experiment }}/results/raw
+
       - name: Run 1
         working-directory: ${{ inputs.experiment }}
         env:
@@ -151,6 +176,12 @@ jobs:
           if [ "$MODE" = "dry-run" ]; then args+=(--dry-run); fi
           python run.py "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/run-log.txt"
           status="${PIPESTATUS[0]}"
+          if [ "$status" = "0" ]; then
+            # Second pass: retries only the calls that failed (rate limits, server errors), within the same cap.
+            sleep 30
+            python run.py "${args[@]}" 2>&1 | tee -a "$RUNNER_TEMP/run-log.txt"
+            status="${PIPESTATUS[0]}"
+          fi
           { echo "### Run 1: $MODEL"; echo; echo '```'; tail -n 20 "$RUNNER_TEMP/run-log.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
@@ -162,6 +193,7 @@ jobs:
           path: ${{ inputs.experiment }}/results/${{ needs.plan.outputs.results }}/calls_${{ matrix.slug }}_run1.jsonl
           if-no-files-found: ignore
           retention-days: 7
+          overwrite: true
 
   gate:
     needs: [plan, run1]
@@ -178,6 +210,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install requirements
+        run: pip install -r "$EXPERIMENT/requirements.txt"
+
       - name: Get run 1 results
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -189,13 +229,16 @@ jobs:
         id: gate
         working-directory: ${{ inputs.experiment }}
         run: |
-          python3 gate.py --github-output "$GITHUB_OUTPUT" | tee "$RUNNER_TEMP/gate.txt"
+          set -o pipefail
+          args=(--github-output "$GITHUB_OUTPUT")
+          if [ -n "$MODELS" ]; then read -ra ids <<< "$MODELS"; args+=(--models "${ids[@]}"); fi
+          python gate.py "${args[@]}" | tee "$RUNNER_TEMP/gate.txt"
           { echo "### Run 1 cost gate"; echo; cat "$RUNNER_TEMP/gate.txt"; } >> "$GITHUB_STEP_SUMMARY"
 
   runs23:
     name: Runs 2 and 3 (${{ matrix.id }})
     needs: [plan, gate]
-    if: needs.gate.outputs.proceed == 'true' && needs.plan.outputs.repeat != '[]'
+    if: ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.proceed == 'true' && needs.plan.outputs.repeat != '[]' }}
     runs-on: ubuntu-latest
     environment: experiments
     timeout-minutes: 240
@@ -228,13 +271,27 @@ jobs:
           name: raw-run1-${{ matrix.slug }}
           path: ${{ inputs.experiment }}/results/raw
 
+      - name: Get runs 2 and 3 saved by an earlier attempt of this job, if any (so a re-run pays nothing twice)
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: raw-run23-${{ matrix.slug }}
+          path: ${{ inputs.experiment }}/results/raw
+
       - name: Runs 2 and 3
         working-directory: ${{ inputs.experiment }}
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          python run.py --yes --run-list 2,3 --models "$MODEL" --spend-limit "$CAP" --concurrency 10 2>&1 | tee "$RUNNER_TEMP/run-log.txt"
+          args=(--yes --run-list 2,3 --models "$MODEL" --spend-limit "$CAP" --concurrency 10)
+          python run.py "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/run-log.txt"
           status="${PIPESTATUS[0]}"
+          if [ "$status" = "0" ]; then
+            # Second pass: retries only the calls that failed, within the same cap.
+            sleep 30
+            python run.py "${args[@]}" 2>&1 | tee -a "$RUNNER_TEMP/run-log.txt"
+            status="${PIPESTATUS[0]}"
+          fi
           { echo "### Runs 2 and 3: $MODEL"; echo; echo '```'; tail -n 20 "$RUNNER_TEMP/run-log.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
@@ -248,6 +305,7 @@ jobs:
             ${{ inputs.experiment }}/results/raw/calls_${{ matrix.slug }}_run3.jsonl
           if-no-files-found: ignore
           retention-days: 7
+          overwrite: true
 
   collect:
     needs: [plan, run1, gate, runs23]
@@ -259,6 +317,7 @@ jobs:
     env:
       RESULTS: ${{ needs.plan.outputs.results }}
       GATE: ${{ needs.gate.outputs.proceed }}
+      RUNS23: ${{ needs.runs23.result }}
     steps:
       - name: Check out the repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -271,7 +330,9 @@ jobs:
       - name: Install requirements, with the rules baseline
         run: |
           pip install -r "$EXPERIMENT/requirements.txt"
-          if [ -f "$EXPERIMENT/requirements-baseline.txt" ]; then pip install -r "$EXPERIMENT/requirements-baseline.txt"; fi
+          if [ -f "$EXPERIMENT/requirements-baseline.txt" ]; then
+            pip install -r "$EXPERIMENT/requirements-baseline.txt" || echo "::warning::The rules baseline packages did not install, so the baseline is skipped."
+          fi
 
       - name: Get every raw result
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -280,27 +341,35 @@ jobs:
           merge-multiple: true
           path: ${{ inputs.experiment }}/results/${{ needs.plan.outputs.results }}
 
-      - name: Rules baseline and scoring
-        id: score
+      - name: Check for raw results
+        id: raw
         working-directory: ${{ inputs.experiment }}
         run: |
-          if ! ls "results/$RESULTS"/calls_*.jsonl > /dev/null 2>&1; then
-            echo "No raw results were saved, so there is nothing to score."
-            echo "scored=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          if ls "results/$RESULTS"/calls_*.jsonl > /dev/null 2>&1; then
+            echo "has_raw=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No raw results were saved, so there is nothing to score or save."
+            echo "has_raw=false" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Rules baseline and scoring
+        id: score
+        if: steps.raw.outputs.has_raw == 'true'
+        continue-on-error: true
+        working-directory: ${{ inputs.experiment }}
+        run: |
           flag=""
           if [ "$MODE" = "dry-run" ]; then flag="--dry-run"; fi
           if [ -f baseline.py ]; then python baseline.py $flag || echo "::warning::The rules baseline did not finish."; fi
+          python -c "import run, pathlib; run.print_summary(pathlib.Path('results/$RESULTS'))" > "$RUNNER_TEMP/summary.txt" || true
           python score.py $flag
-          python -c "import run, pathlib; run.print_summary(pathlib.Path('results/$RESULTS'))" > "$RUNNER_TEMP/summary.txt"
-          echo "scored=true" >> "$GITHUB_OUTPUT"
 
       - name: Save results to a new branch
         id: save
-        if: steps.score.outputs.scored == 'true'
+        # Raw results are saved even if scoring failed, so nothing paid for is lost.
+        if: always() && steps.raw.outputs.has_raw == 'true'
         env:
-          BRANCH: results/${{ inputs.experiment }}-${{ github.run_id }}
+          BRANCH: results/${{ inputs.experiment }}-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           if [ "$MODE" = "dry-run" ]; then
             names=(dryrun dryrun_baseline dryrun_scores)
@@ -322,15 +391,22 @@ jobs:
         env:
           BRANCH: ${{ steps.save.outputs.branch }}
           REPO: ${{ github.repository }}
+          SCORED: ${{ steps.score.outcome }}
         run: |
           {
             echo "## $EXPERIMENT ($MODE)"
             echo
             if [ "$MODE" = "full" ]; then
-              if [ "$GATE" = "true" ]; then
-                echo "Run 1 was within the cost gate, so runs 2 and 3 ran for the models set to 3 runs."
-              else
+              if [ "$GATE" != "true" ]; then
                 echo "Runs 2 and 3 did not run: the run 1 cost gate did not pass, or run 1 did not finish. See the gate job."
+              elif [ "$RUNS23" = "success" ]; then
+                echo "Run 1 was within the cost gate, and runs 2 and 3 finished for the models set to 3 runs."
+              else
+                echo "Run 1 passed the cost gate, but runs 2 and 3 ended as: $RUNS23. See those jobs; their saved calls are in the results."
+              fi
+              if [ "$SCORED" != "success" ]; then
+                echo
+                echo "Scoring did not finish, so only the raw results were saved. See the scoring step."
               fi
               echo
             fi

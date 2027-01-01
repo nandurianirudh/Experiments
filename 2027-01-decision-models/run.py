@@ -27,7 +27,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from src.client import API_URL, DecisionsClient, SpendGuard, utc_now  # noqa: E402
+from src.client import ACCOUNT_STATUS, API_URL, DecisionsClient, SpendGuard, utc_now  # noqa: E402
+from src.records import latest_records  # noqa: E402
 
 REPO_ROOT = HERE.parent
 DEFAULT_CASES = HERE / "data" / "cases.jsonl"
@@ -250,6 +251,7 @@ def main() -> None:
     version = code_version()
     write_lock = threading.Lock()
     counts = {"ok": 0, "client_error": 0, "failed": 0}
+    account_errors = {"in_a_row": 0}
     started = time.time()
 
     def call(run: int, model: dict, case: dict, stage: str) -> None:
@@ -261,14 +263,22 @@ def main() -> None:
             with raw_file_for(out_dir, model["id"], run).open("a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
             counts[result["outcome"]] += 1
+            if result.get("http_status") in ACCOUNT_STATUS:
+                account_errors["in_a_row"] += 1
+            elif result["outcome"] == "ok":
+                account_errors["in_a_row"] = 0
 
     stopped_for_spend = False
+    stopped_for_account = False
     try:
         with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
             pending = set()
             for i, (run, model, case, stage) in enumerate(jobs, 1):
                 if guard.tripped:
                     stopped_for_spend = True
+                    break
+                if account_errors["in_a_row"] >= 5:
+                    stopped_for_account = True
                     break
                 pending.add(pool.submit(call, run, model, case, stage))
                 if len(pending) >= args.concurrency:
@@ -286,14 +296,18 @@ def main() -> None:
     print(f"Total charged for these models: ${guard.spent:.4f}. Raw data: {out_dir}")
     if stopped_for_spend:
         print("Stopped early: the spend limit was reached. Run again with a higher limit to resume.")
+    if stopped_for_account:
+        print("Stopped early: OpenRouter refused the key 5 times in a row (credit, key or account). Nothing more was sent.")
     print_summary(out_dir, [m["id"] for m in models_cfg])
+    if stopped_for_spend or stopped_for_account:
+        sys.exit(3)
 
 
 def print_summary(out_dir: Path, model_ids: list[str] | None = None) -> None:
     """Per model: calls by outcome, cost, refusals, rate limits, speed, one sample answer and the first error."""
     from datetime import datetime
 
-    records = load_raw(out_dir)
+    records = latest_records(load_raw(out_dir))  # one line per call; cost includes earlier failed attempts
     if model_ids:
         keep = set(model_ids)
         records = [r for r in records if r["model_requested"] in keep]
@@ -332,7 +346,7 @@ def print_summary(out_dir: Path, model_ids: list[str] | None = None) -> None:
         p50 = f"{lat[len(lat) // 2]:.2f}s" if lat else "n/a"
         print(
             f"- {model_id}: calls {s['calls']}, ok {s['ok']}, client errors {s['client_error']}, failed {s['failed']}, "
-            f"refusals {s['refusals']}, cost ${s['cost']:.5f}, 429s {s['rate_limited']}, retries {s['retries']}, "
+            f"refused answers {s['refusals']}, cost ${s['cost']:.5f}, 429s {s['rate_limited']}, retries {s['retries']}, "
             f"about {per_min} calls per minute, p50 latency {p50}"
         )
         if s["sample"]:

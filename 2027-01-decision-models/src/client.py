@@ -15,7 +15,11 @@ from typing import Any
 import httpx
 
 API_URL = "https://openrouter.ai/api/v1/decisions"
-RETRY_STATUS = {408, 429, 500, 502, 503, 504}
+RETRY_STATUS = {408, 429}
+# Key, credit or account problems: not the model's answer, so the call counts as failed and is
+# tried again on the next pass instead of being scored as a wrong answer.
+ACCOUNT_STATUS = {401, 402, 403}
+DROP_HEADERS = {"set-cookie", "cf-ray"}
 
 
 def utc_now() -> str:
@@ -92,7 +96,7 @@ class DecisionsClient:
                     raw = response.read()
                 info["total_s"] = round(time.perf_counter() - start, 4)
                 info["status"] = response.status_code
-                info["headers"] = dict(response.headers)
+                info["headers"] = {k: v for k, v in response.headers.items() if k.lower() not in DROP_HEADERS}
                 text = raw.decode("utf-8", errors="replace")
                 try:
                     info["json"] = response.json()
@@ -105,7 +109,7 @@ class DecisionsClient:
                 info["total_s"] = round(time.perf_counter() - start, 4)
                 info["error"] = f"transport: {type(exc).__name__}: {exc}"
 
-            retryable = "error" in info or info.get("status") in RETRY_STATUS
+            retryable = "error" in info or info.get("status") in RETRY_STATUS or (info.get("status") or 0) >= 500
             if retryable and attempt <= self.max_retries:
                 wait = self._wait_for(attempt, response if "status" in info else None)
                 info["retry_wait_s"] = wait
@@ -120,7 +124,7 @@ class DecisionsClient:
         status = final.get("status")
         if status == 200 and isinstance(final.get("json"), dict):
             outcome = "ok"
-        elif status is not None and 400 <= status < 500 and status not in RETRY_STATUS:
+        elif status is not None and 400 <= status < 500 and status not in RETRY_STATUS | ACCOUNT_STATUS:
             outcome = "client_error"
         else:
             outcome = "failed"

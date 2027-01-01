@@ -79,10 +79,11 @@ The "Run experiment" workflow does the whole run on GitHub, one job per model in
 
 1. In the GitHub app (or github.com), open the Experiments repo and go to **Actions**.
 2. Pick **Run experiment**, then **Run workflow**. Keep the branch on `main`.
-3. Fill in the three boxes:
+3. Fill in the boxes:
     1. **Experiment folder:** `2027-01-decision-models`.
     2. **Mode:** `dry-run` the first time.
     3. **Models:** leave empty for all models.
+    4. **Reuse run 1 from:** leave empty, except to finish a full run whose run 1 already finished (see below).
 4. Tap **Run workflow**. The run waits at the `experiments` environment: open it, tap **Review deployments**, tick `experiments`, then **Approve and deploy**.
 5. When it finishes, open the run's **Summary**. It shows each model's calls, refusals, rate limits (429s), retries, calls per minute, median latency and cost, and a link named "Open a pull request with the results".
 6. Tap the link and create the pull request. Merge it once you have looked at the numbers.
@@ -95,7 +96,11 @@ Good to know:
 - **Time:** a full run should take about 10 to 15 minutes, about 5 to 7 minutes per model at 10 calls at a time, longer if a provider slows it down. The dry run's calls per minute and 429 counts show what to expect.
 - **One at a time:** a second run waits for the first to finish.
 - **Fresh start:** each run works on a clean copy of `main`. To resume a stopped full run without paying twice, merge its results pull request first, then start it again: calls already in `main` are skipped.
-- **Results:** land on a new branch named `results/<folder>-<run number>`. The workflow cannot open the pull request itself, by your repo setting, so it gives you the link.
+- **Finish a run whose run 1 is done:** start a full run and put the earlier run's ID in **Reuse run 1 from**. The ID is the long number after `/runs/` in that run's web address, not its `#` number. Run 1 then costs nothing again, apart from retrying its failed calls. The saved run 1 results are kept for 7 days.
+- **Retries:** each model's job makes a second pass 30 seconds after the first, which retries only the calls that failed, such as rate limits. A call the provider refused on content grounds, like Google's filter, is not retried and counts as a failed answer (a block, for guardrails).
+- **Key problems:** if OpenRouter refuses the key 5 times in a row (for example, out of credit), that model's job stops, and the refused calls count as failed, not as wrong answers, so a later run retries them.
+- **Nothing paid is lost:** the raw results are saved to the results branch even if scoring fails.
+- **Results:** land on a new branch named `results/<folder>-<run ID>-<attempt>`. The workflow cannot open the pull request itself, by your repo setting, so it gives you the link.
 
 ## Or run on your laptop
 
