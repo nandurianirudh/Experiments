@@ -1,10 +1,12 @@
 # Experiment 1: decision models compared
 
-**Question:** which System One decision model on OpenRouter works best for guardrails, PII detection and routing a message to the right intent and tool, and can its confidence be trusted?
+**Question:** which System One decision model on OpenRouter should a small team use for the checks a customer help bot needs, in English and in Indian languages, and can its confidence be trusted?
 
-- **Models:** 9 decision models, 8 on every job plus one security model on guardrails only (`config/models.json`).
-- **Cases:** 600 made-up cases for ShopEasy, a made-up online store, in easy, medium and hard tiers, with single-turn and multi-turn conversations. The full set is `data/cases.jsonl`; the 10 sample cases for the dry run are in `data/sample_cases.jsonl`.
-- **Runs:** every case 3 times per model, about 15,000 calls, expected to cost about $0.40 (up to about $0.65), with a hard stop at $1.50.
+- **Tests:** guardrails (380 cases), PII detection (360), routing to one of 15 actions (375), checking the bot's draft reply (220), and end to end through all four (60). Every call also names the message's language.
+- **Languages:** 240 of the 1,395 cases are translations, 30 each in Hindi, Hinglish, Telugu, Malayalam, Marathi, Kannada, Bengali and Telugu in English letters.
+- **Models:** 7 decision models on every test, plus one security model on guardrails only (`config/models.json`). A free rules-and-checksums baseline runs beside them on PII.
+- **Runs:** every case 3 times per model, about 34,000 calls. Planned cost about $1.35, with per-model caps adding up to $1.45 and a gate after run 1.
+- **Data:** all made up, for ShopEasy, a made-up Indian online store.
 - **Status:** ready to run. No results yet.
 
 ## Files
@@ -12,11 +14,14 @@
 | Path | What it does |
 | --- | --- |
 | `plan.md` | How to run the experiment and analyse it, step by step |
-| `config/models.json` | Model ids, prices and which jobs each runs |
-| `config/tasks.json` | The exact questions sent for each job |
-| `data/` | `cases.jsonl` (600), `sample_cases.jsonl` (10), `LABELS.md` with the label rules, `REVIEW.md` with cases for a human check |
+| `config/models.json` | Model ids, prices, tests and spend caps |
+| `config/tasks.json` | The shop text, policy and exact questions for each test |
+| `config/routing_groups.json` | The 15 routing actions in 5 groups |
+| `data/` | `cases.jsonl` (1,395), `sample_cases.jsonl` (18), `LABELS.md` with the label rules, `REVIEW.md` with cases for a human check |
 | `src/client.py` | Calls the Decisions API with httpx, retries, times every attempt, tracks spend |
 | `run.py` | Sends every case to every model and saves each response whole. No scoring |
+| `gate.py` | Projects the cost of three runs from run 1 and says whether to go on |
+| `baseline.py` | The free PII rules baseline: Presidio, checksums and format rules |
 | `score.py` | Works out every measure from the saved responses. No API calls |
 | `tests/` | Offline checks that need no key and cost nothing |
 
@@ -24,13 +29,14 @@
 
 From your phone: Actions, then **Run experiment**, mode `dry-run` first, approve the `experiments` environment, then open the results pull request from the link in the run summary. Full steps are in `plan.md`.
 
-On a laptop:
+On a laptop, after copying `.env.example` from the repo root to `.env` and adding your OpenRouter key:
 
 ```
-pip install -r requirements.txt
+pip install -r requirements.txt -r requirements-baseline.txt
 python -m unittest discover tests
 python run.py --dry-run
+python baseline.py --dry-run
 python score.py --dry-run
 ```
 
-Copy `.env.example` from the repo root to `.env` and add your OpenRouter key first. See `plan.md` for the full steps.
+See `plan.md` for the full run.

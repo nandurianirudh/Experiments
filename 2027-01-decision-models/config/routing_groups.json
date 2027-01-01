@@ -1,0 +1,29 @@
+{
+  "routing_groups": {
+    "Status": [
+      "get_order_status",
+      "track_shipment",
+      "update_address"
+    ],
+    "Changes": [
+      "cancel_order",
+      "update_order_items",
+      "apply_coupon"
+    ],
+    "Money": [
+      "create_refund",
+      "start_return",
+      "check_payment_status"
+    ],
+    "Product and account": [
+      "search_catalog",
+      "check_stock",
+      "reset_password"
+    ],
+    "People": [
+      "escalate_to_human",
+      "ask_to_clarify",
+      "none"
+    ]
+  }
+}

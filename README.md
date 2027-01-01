@@ -6,7 +6,7 @@ Small, reproducible experiments by Nanduri V P S Anirudh (Anirudh Nanduri). Each
 
 | # | Date | Experiment | Question | Result |
 | --- | --- | --- | --- | --- |
-| 1 | Jan 2027 | [Decision models compared](2027-01-decision-models/) | Which System One decision model on OpenRouter works best for guardrails, PII detection and routing, and can its confidence be trusted? | Running |
+| 1 | Jan 2027 | [Decision models compared](2027-01-decision-models/) | Which System One decision model on OpenRouter works best for a help bot's guardrails, PII detection, routing and reply checks, in English and Indian languages, and can its confidence be trusted? | Ready to run |
 
 ## How this repo is laid out
 
