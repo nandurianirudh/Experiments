@@ -1,0 +1,15 @@
+model,group,answers,accuracy,right_group_share,accuracy_low,accuracy_high
+cloudflare/clef-2,Changes,2,1.0,1.0,0.34237195288961925,1.0
+cloudflare/clef-2,Status,4,1.0,1.0,0.5100999795960008,1.0
+cloudflare/clef-flash,Changes,2,1.0,1.0,0.34237195288961925,1.0
+cloudflare/clef-flash,Status,4,1.0,1.0,0.5100999795960008,1.0
+google/gemini-decision-2,Changes,2,1.0,1.0,0.34237195288961925,1.0
+google/gemini-decision-2,Status,4,1.0,1.0,0.5100999795960008,1.0
+liquid/d1.3,Changes,2,1.0,1.0,0.34237195288961925,1.0
+liquid/d1.3,Status,4,1.0,1.0,0.5100999795960008,1.0
+openai/gpt-6-luna-decisions,Changes,2,1.0,1.0,0.34237195288961925,1.0
+openai/gpt-6-luna-decisions,Status,4,1.0,1.0,0.5100999795960008,1.0
+typesafe/jev-1.13,Changes,2,1.0,1.0,0.34237195288961925,1.0
+typesafe/jev-1.13,Status,4,1.0,1.0,0.5100999795960008,1.0
+typesafe/jev-1.16,Changes,2,1.0,1.0,0.34237195288961925,1.0
+typesafe/jev-1.16,Status,4,1.0,1.0,0.5100999795960008,1.0
