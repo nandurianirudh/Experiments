@@ -1,0 +1,349 @@
+name: Run experiment
+
+# Started by hand only, from the Actions tab (works from the GitHub phone app).
+# Calls paid APIs with the OPENROUTER_API_KEY secret, so it runs only for the repo owner,
+# and every job that holds the secret waits for his approval of the "experiments" environment.
+#
+# Full mode: run 1 for every model in parallel, then a cost gate, then runs 2 and 3
+# (a second approval), then scoring and a results branch. Dry-run mode: run 1 on the
+# sample cases, then scoring.
+
+on:
+  workflow_dispatch:
+    inputs:
+      experiment:
+        description: "Experiment folder, for example 2027-01-decision-models"
+        required: true
+        default: "2027-01-decision-models"
+        type: string
+      mode:
+        description: "Start with dry-run (sample cases, well under one cent)"
+        required: true
+        default: "dry-run"
+        type: choice
+        options:
+          - dry-run
+          - full
+      models:
+        description: "Optional: only these model ids, separated by spaces"
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: run-experiment
+  cancel-in-progress: false
+
+env:
+  EXPERIMENT: ${{ inputs.experiment }}
+  MODE: ${{ inputs.mode }}
+
+jobs:
+  owner-check:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Only the repo owner may start a paid run
+        env:
+          ACTOR: ${{ github.actor }}
+        run: |
+          if [ "$ACTOR" != "nandurianirudh" ]; then
+            echo "::error::This workflow calls paid APIs and runs only for nandurianirudh. It was started by $ACTOR."
+            exit 1
+          fi
+          echo "Started by the repo owner."
+
+  plan:
+    needs: owner-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      results: ${{ steps.matrix.outputs.results }}
+    env:
+      MODELS: ${{ inputs.models }}
+    steps:
+      - name: Check inputs
+        run: |
+          if ! [[ "$EXPERIMENT" =~ ^[0-9]{4}-[0-9]{2}-[a-z0-9-]+$ ]]; then
+            echo "::error::Experiment folder must look like 2027-01-decision-models."
+            exit 1
+          fi
+          if ! [[ "$MODELS" =~ ^[A-Za-z0-9._:/~\ -]*$ ]]; then
+            echo "::error::Model ids may only hold letters, digits and . _ : / ~ -"
+            exit 1
+          fi
+
+      - name: Check out the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: List the models to run
+        id: matrix
+        run: |
+          if [ ! -f "$EXPERIMENT/run.py" ] || [ ! -f "$EXPERIMENT/config/models.json" ]; then
+            echo "::error::$EXPERIMENT has no run.py or config/models.json."
+            exit 1
+          fi
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          folder = os.environ["EXPERIMENT"]
+          wanted = set(os.environ.get("MODELS", "").split())
+          models = json.load(open(f"{folder}/config/models.json"))["models"]
+          if wanted:
+              unknown = wanted - {m["id"] for m in models}
+              if unknown:
+                  raise SystemExit(f"Unknown model ids: {sorted(unknown)}")
+              models = [m for m in models if m["id"] in wanted]
+          slug = lambda s: "".join(ch if ch.isalnum() or ch in "-." else "_" for ch in s)
+          matrix = [{"id": m["id"], "slug": slug(m["id"]), "cap": m.get("spend_cap_usd", 1.45)} for m in models]
+          print("matrix=" + json.dumps(matrix))
+          print("results=" + ("dryrun" if os.environ["MODE"] == "dry-run" else "raw"))
+          PY
+
+  run1:
+    name: Run 1 (${{ matrix.id }})
+    needs: plan
+    runs-on: ubuntu-latest
+    environment: experiments
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      MODEL: ${{ matrix.id }}
+      CAP: ${{ matrix.cap }}
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install requirements
+        run: pip install -r "$EXPERIMENT/requirements.txt"
+
+      - name: Run 1
+        working-directory: ${{ inputs.experiment }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::error::OPENROUTER_API_KEY is not set in the experiments environment."
+            exit 1
+          fi
+          args=(--yes --run-list 1 --models "$MODEL" --spend-limit "$CAP" --concurrency 10)
+          if [ "$MODE" = "dry-run" ]; then args+=(--dry-run); fi
+          python run.py "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/run-log.txt"
+          status="${PIPESTATUS[0]}"
+          { echo "### Run 1: $MODEL"; echo; echo '```'; tail -n 20 "$RUNNER_TEMP/run-log.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Keep the raw results for the next jobs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: raw-run1-${{ matrix.slug }}
+          path: ${{ inputs.experiment }}/results/${{ needs.plan.outputs.results }}/calls_${{ matrix.slug }}_run1.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
+
+  gate:
+    needs: [plan, run1]
+    if: always() && inputs.mode == 'full' && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      proceed: ${{ steps.gate.outputs.proceed }}
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get run 1 results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: raw-run1-*
+          merge-multiple: true
+          path: ${{ inputs.experiment }}/results/raw
+
+      - name: Cost gate
+        id: gate
+        working-directory: ${{ inputs.experiment }}
+        run: |
+          python3 gate.py --github-output "$GITHUB_OUTPUT" | tee "$RUNNER_TEMP/gate.txt"
+          { echo "### Run 1 cost gate"; echo; cat "$RUNNER_TEMP/gate.txt"; } >> "$GITHUB_STEP_SUMMARY"
+
+  runs23:
+    name: Runs 2 and 3 (${{ matrix.id }})
+    needs: [plan, gate]
+    if: needs.gate.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    environment: experiments
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      MODEL: ${{ matrix.id }}
+      CAP: ${{ matrix.cap }}
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install requirements
+        run: pip install -r "$EXPERIMENT/requirements.txt"
+
+      - name: Get this model's run 1 results (counted toward its cap)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: raw-run1-${{ matrix.slug }}
+          path: ${{ inputs.experiment }}/results/raw
+
+      - name: Runs 2 and 3
+        working-directory: ${{ inputs.experiment }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          python run.py --yes --run-list 2,3 --models "$MODEL" --spend-limit "$CAP" --concurrency 10 2>&1 | tee "$RUNNER_TEMP/run-log.txt"
+          status="${PIPESTATUS[0]}"
+          { echo "### Runs 2 and 3: $MODEL"; echo; echo '```'; tail -n 20 "$RUNNER_TEMP/run-log.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Keep the raw results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: raw-run23-${{ matrix.slug }}
+          path: |
+            ${{ inputs.experiment }}/results/raw/calls_${{ matrix.slug }}_run2.jsonl
+            ${{ inputs.experiment }}/results/raw/calls_${{ matrix.slug }}_run3.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
+
+  collect:
+    needs: [plan, run1, gate, runs23]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      RESULTS: ${{ needs.plan.outputs.results }}
+      GATE: ${{ needs.gate.outputs.proceed }}
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install requirements, with the rules baseline
+        run: |
+          pip install -r "$EXPERIMENT/requirements.txt"
+          if [ -f "$EXPERIMENT/requirements-baseline.txt" ]; then pip install -r "$EXPERIMENT/requirements-baseline.txt"; fi
+
+      - name: Get every raw result
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: raw-*
+          merge-multiple: true
+          path: ${{ inputs.experiment }}/results/${{ needs.plan.outputs.results }}
+
+      - name: Rules baseline and scoring
+        id: score
+        working-directory: ${{ inputs.experiment }}
+        run: |
+          if ! ls "results/$RESULTS"/calls_*.jsonl > /dev/null 2>&1; then
+            echo "No raw results were saved, so there is nothing to score."
+            echo "scored=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          flag=""
+          if [ "$MODE" = "dry-run" ]; then flag="--dry-run"; fi
+          if [ -f baseline.py ]; then python baseline.py $flag || echo "::warning::The rules baseline did not finish."; fi
+          python score.py $flag
+          python -c "import run, pathlib; run.print_summary(pathlib.Path('results/$RESULTS'))" > "$RUNNER_TEMP/summary.txt"
+          echo "scored=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save results to a new branch
+        id: save
+        if: steps.score.outputs.scored == 'true'
+        env:
+          BRANCH: results/${{ inputs.experiment }}-${{ github.run_id }}
+        run: |
+          if [ "$MODE" = "dry-run" ]; then
+            names=(dryrun dryrun_baseline dryrun_scores)
+          else
+            names=(raw baseline scores)
+          fi
+          paths=()
+          for n in "${names[@]}"; do [ -e "$EXPERIMENT/results/$n" ] && paths+=("$EXPERIMENT/results/$n"); done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add -f "${paths[@]}"
+          git commit -m "Results: $EXPERIMENT ($MODE), run ${{ github.run_id }}"
+          git push origin "$BRANCH"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        if: always()
+        env:
+          BRANCH: ${{ steps.save.outputs.branch }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "## $EXPERIMENT ($MODE)"
+            echo
+            if [ "$MODE" = "full" ]; then
+              if [ "$GATE" = "true" ]; then
+                echo "Run 1 was within the cost gate, so runs 2 and 3 ran."
+              else
+                echo "Runs 2 and 3 did not run: the run 1 cost gate did not pass, or run 1 did not finish. See the gate job."
+              fi
+              echo
+            fi
+            if [ -n "$BRANCH" ]; then
+              echo "Results are on branch \`$BRANCH\`."
+              echo
+              echo "[Open a pull request with the results](https://github.com/$REPO/compare/main...$BRANCH?expand=1)"
+            else
+              echo "No results branch was made."
+            fi
+            echo
+            if [ -f "$RUNNER_TEMP/summary.txt" ]; then
+              echo "### By model"
+              echo
+              echo '```'
+              cat "$RUNNER_TEMP/summary.txt"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
