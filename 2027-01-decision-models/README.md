@@ -5,7 +5,7 @@
 - **Tests:** guardrails (380 cases), PII detection (360), routing to one of 15 actions (375), checking the bot's draft reply (220), and end to end through all four (60). Every call also names the message's language.
 - **Languages:** 240 of the 1,395 cases are translations, 30 each in Hindi, Hinglish, Telugu, Malayalam, Marathi, Kannada, Bengali and Telugu in English letters.
 - **Models:** 7 decision models on every test, plus one security model on guardrails only (`config/models.json`). A free rules-and-checksums baseline runs beside them on PII.
-- **Runs:** every case 3 times per model, about 34,000 calls. Planned cost about $1.35, with per-model caps adding up to $1.45 and a gate after run 1.
+- **Runs:** Clef 2 and GPT-6 Luna Decisions see every case once, the other models three times, about 28,000 calls. Expected cost about $1.64, with per-model caps adding up to $1.80, an overall stop at $1.85 and a gate after run 1.
 - **Data:** all made up, for ShopEasy, a made-up Indian online store.
 - **Status:** ready to run. No results yet.
 
@@ -14,13 +14,13 @@
 | Path | What it does |
 | --- | --- |
 | `plan.md` | How to run the experiment and analyse it, step by step |
-| `config/models.json` | Model ids, prices, tests and spend caps |
+| `config/models.json` | Model ids, prices, tests, runs and spend caps |
 | `config/tasks.json` | The shop text, policy and exact questions for each test |
 | `config/routing_groups.json` | The 15 routing actions in 5 groups |
 | `data/` | `cases.jsonl` (1,395), `sample_cases.jsonl` (18), `LABELS.md` with the label rules, `REVIEW.md` with cases for a human check |
 | `src/client.py` | Calls the Decisions API with httpx, retries, times every attempt, tracks spend |
 | `run.py` | Sends every case to every model and saves each response whole. No scoring |
-| `gate.py` | Projects the cost of three runs from run 1 and says whether to go on |
+| `gate.py` | Projects each model's full cost from run 1 and says whether to go on |
 | `baseline.py` | The free PII rules baseline: Presidio, checksums and format rules |
 | `score.py` | Works out every measure from the saved responses. No API calls |
 | `tests/` | Offline checks that need no key and cost nothing |

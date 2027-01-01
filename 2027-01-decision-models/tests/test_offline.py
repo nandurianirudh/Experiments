@@ -116,6 +116,12 @@ class OfflineTests(unittest.TestCase):
         self.assertNotIn("perplexity/pplx-decider-v1.3:free", ids)
         self.assertIn("typesafe/jev-1.13", ids)
         self.assertLessEqual(sum(m["spend_cap_usd"] for m in cfg["models"]), cfg["overall_stop_usd"])
+        runs = {m["id"]: m["runs"] for m in cfg["models"]}
+        self.assertEqual(runs.pop("cloudflare/clef-2"), 1)
+        self.assertEqual(runs.pop("openai/gpt-6-luna-decisions"), 1)
+        self.assertEqual(set(runs.values()), {3})
+        for m in cfg["models"]:
+            self.assertGreater(m["spend_cap_usd"], m["expected_cost_usd"])
 
     def test_retry_then_success_keeps_everything_and_drops_key(self):
         calls = {"n": 0}
@@ -209,17 +215,39 @@ class OfflineTests(unittest.TestCase):
             raw.mkdir()
             for m in run.load_models():
                 with (raw / f"calls_{run.model_slug(m['id'])}_run1.jsonl").open("w") as f:
-                    f.write(json.dumps({"cost": 0.01, "outcome": "ok"}) + "\n")
+                    f.write(json.dumps({"cost": 0.001, "outcome": "ok"}) + "\n")
             out = Path(tmp, "gh_output")
             with mock.patch.object(sys, "argv", ["gate.py", "--results-dir", tmp, "--github-output", str(out)]):
                 gate.main()
             self.assertIn("proceed=true", out.read_text())
+            # Clef 2 runs once, so its run 1 cost is its whole cost: 0.5 is above its cap.
             with (raw / f"calls_{run.model_slug('cloudflare/clef-2')}_run1.jsonl").open("a") as f:
-                f.write(json.dumps({"cost": 1.0, "outcome": "ok"}) + "\n")
+                f.write(json.dumps({"cost": 0.5, "outcome": "ok"}) + "\n")
             out.write_text("")
             with mock.patch.object(sys, "argv", ["gate.py", "--results-dir", tmp, "--github-output", str(out)]):
                 gate.main()
             self.assertIn("proceed=false", out.read_text())
+
+    def test_runs_per_model(self):
+        index = case_index(self.sample)
+
+        def handler(request):
+            body = json.loads(request.content)
+            return httpx.Response(200, json={
+                "id": "r", "model": body["model"], "provider": "test", "answers": fake_answers(body, index),
+                "usage": {"input_tokens": 400, "output_tokens": 0, "cost": 0.00001}})
+
+        once = {m["id"] for m in run.load_models() if m["runs"] == 1}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": FAKE_KEY}), \
+                mock.patch.object(run, "DecisionsClient", mock_client_factory(handler)):
+            with mock.patch.object(sys, "argv", ["run.py", "--dry-run", "--yes", "--run-list", "2,3", "--results-dir", tmp]):
+                run.main()
+            made = {p.name for p in Path(tmp, "dryrun").glob("calls_*.jsonl")}
+        for m in run.load_models():
+            for r in (2, 3):
+                name = f"calls_{run.model_slug(m['id'])}_run{r}.jsonl"
+                self.assertEqual(name in made, m["id"] not in once, name)
 
     def test_checksums(self):
         self.assertTrue(baseline.luhn_ok("4111111111111111"))

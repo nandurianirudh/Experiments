@@ -38,16 +38,19 @@ Translations follow the same split: about 30% easy, 35% medium and 35% hard, wit
 
 From OpenRouter's decision model list, prices as of 30 Dec 2026, in US dollars per million input tokens. Output tokens are free on all of them. The list lives in `config/models.json`.
 
-| Model | Price per 1M input | Tests | Spend cap |
-| --- | --- | --- | --- |
-| typesafe/jev-1.16 | $0.021 | all | $0.054 |
-| typesafe/jev-1.13 | $0.042 | all | $0.108 |
-| cloudflare/clef-2 | $0.24 | all | $0.615 |
-| cloudflare/clef-flash | $0.038 | all | $0.097 |
-| openai/gpt-6-luna-decisions | $0.10 | all | $0.256 |
-| google/gemini-decision-2 | $0.10 | all | $0.256 |
-| liquid/d1.3 | $0.02 | all | $0.051 |
-| perplexity/guardian-1-decider | $0.02 | guardrails only | $0.013 |
+Clef 2 and GPT-6 Luna Decisions, the two priciest, see every case once. The rest see every case three times. Expected costs come from the 1 Jan 2027 dry run's real token counts and charges; each spend cap is that plus 10%.
+
+| Model | Price per 1M input | Tests | Runs | Expected cost | Spend cap |
+| --- | --- | --- | --- | --- | --- |
+| typesafe/jev-1.16 | $0.042 billed ($0.021 listed) | all | 3 | $0.201 | $0.221 |
+| typesafe/jev-1.13 | $0.042 | all | 3 | $0.201 | $0.221 |
+| cloudflare/clef-2 | $0.24 | all | 1 | $0.399 | $0.439 |
+| cloudflare/clef-flash | $0.038 | all | 3 | $0.190 | $0.209 |
+| openai/gpt-6-luna-decisions | $0.10 | all | 1 | $0.221 | $0.243 |
+| google/gemini-decision-2 | $0.10 | all | 3 | $0.357 | $0.393 |
+| liquid/d1.3 | $0.02 | all | 3 | $0.055 | $0.060 |
+| perplexity/guardian-1-decider | $0.02 | guardrails only | 3 | $0.016 | $0.018 |
+| **Total** | | | | **$1.64** | **$1.80** |
 
 The free Perplexity Decider was left out: it has a daily cap and few teams would use it for real decisions.
 
@@ -85,7 +88,7 @@ The "Run experiment" workflow does the whole run on GitHub, one job per model in
 6. Tap the link and create the pull request. Merge it once you have looked at the numbers.
 7. If the dry run looks right, repeat steps 2 to 6 with **Mode** set to `full`. A full run asks for approval twice:
     1. First for run 1 of every model.
-    2. Then, after the run 1 gate passes, for runs 2 and 3. The Summary shows the gate's cost table before you approve.
+    2. Then, after the run 1 gate passes, for runs 2 and 3 of the models set to 3 runs. The Summary shows the gate's cost table before you approve.
 
 Good to know:
 
@@ -140,7 +143,7 @@ Good to know:
     python gate.py
     ```
 
-    `gate.py` adds up what run 1 cost for each model and projects it to three runs. Go on only if it says proceed.
+    `gate.py` adds up what run 1 cost for each model and projects it to that model's runs. Go on only if it says proceed.
 
 7. **Runs 2 and 3:**
 
@@ -148,7 +151,7 @@ Good to know:
     python run.py --run-list 2,3
     ```
 
-    If a run stops for any reason, run the same command again. It picks up where it left off.
+    Clef 2 and GPT-6 Luna Decisions are skipped here, since they run once. If a run stops for any reason, run the same command again. It picks up where it left off.
 
 8. **Baseline and scores.** Give the day's rupee rate and its date for the INR columns:
 
@@ -171,13 +174,13 @@ Good to know:
 ## Spend safety
 
 - **Estimate first:** `run.py` estimates the cost of every call it is about to make and refuses to start if that, plus anything already spent, is above the limit. Non-English text counts double, since it uses more tokens.
-- **Per-model caps:** on GitHub each model runs as its own job, so one shared total cannot be checked live. Each job gets its own spend cap (table above). The caps add up to $1.45.
-- **Overall stop:** on a laptop, `run.py` stops once the total passes `SPEND_LIMIT_USD` (default $1.45).
-- **Run 1 gate:** runs 2 and 3 start only if run 1's cost times three is $1.40 or less.
+- **Per-model caps:** on GitHub each model runs as its own job, so one shared total cannot be checked live. Each job gets its own spend cap (table above), its expected cost plus 10%. The caps add up to $1.80.
+- **Overall stop:** on a laptop, `run.py` stops once the total passes `SPEND_LIMIT_USD` (default $1.85).
+- **Run 1 gate:** runs 2 and 3 start only if each model's run 1 cost, times its runs, is within its cap, and the projected total is $1.85 or less.
 - **Key limit:** the $2 limit on the key in OpenRouter is the last guard.
 - **Resume:** running `run.py` again skips every call already saved, so nothing is paid for twice. Calls that failed after all retries are tried again.
 
-**Expected cost:** the plan's figure is about $1.35 for all three runs. The code's own estimate is a little higher, about $1.60, because it counts tokens cautiously, so the real cost is what run 1 shows. Clef 2 is the biggest share, then GPT-6 Luna Decisions and Gemini Decision 2.
+**Expected cost:** about $1.64, within a budget of $2. The dry run already used about $0.015 of the key's $2 limit. Clef 2 is the biggest share, then Gemini Decision 2 and GPT-6 Luna Decisions. The code's own pre-run estimate counts characters, not tokens, so it reads low; the caps come from the dry run's real charges instead.
 
 **If run 1 costs more than planned**, trim in this order and rerun the gate:
 
@@ -187,7 +190,7 @@ Good to know:
 
 ## How the runs work
 
-- Every model sees every case 3 times.
+- Clef 2 and GPT-6 Luna Decisions see every case once; the other models see every case 3 times (`runs` in `config/models.json`). About 28,000 calls in all.
 - Wording, questions and settings stay the same across runs. Only the order changes, shuffled with a fixed seed so a rerun gives the same order.
 - 10 calls at a time per model, 30 second timeout per call. No batching: OpenRouter's Batch API does not cover the Decisions API.
 - Rate limits (429), timeouts and server errors are retried up to 3 times. The wait doubles each time (2, 4, 8 seconds) unless the server sends a `Retry-After` header, which is followed. A 400-type error is not retried.

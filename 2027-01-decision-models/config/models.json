@@ -1,56 +1,70 @@
 {
   "prices_as_of": "2026-12-30, OpenRouter decision model list",
   "price_unit": "US dollars per 1 million input tokens; output tokens are free on all of these",
-  "spend_caps_note": "spend_cap_usd is this model's cap for all 3 runs together. The caps add up to no more than the overall stop of $1.45, so parallel jobs can never pass it.",
+  "spend_caps_note": "runs is how many times this model sees every case. expected_cost_usd is worked out from the 1 Jan 2027 dry run's real token counts and charges, for all its runs. spend_cap_usd is that plus 10%. The caps add up to less than overall_stop_usd, so parallel jobs can never pass it. Jev 1.16 is billed at $0.042 per million input tokens, not its listed $0.021.",
   "models": [
     {
       "id": "typesafe/jev-1.16",
       "price_per_m_input": 0.021,
       "context": 262144,
       "jobs": "all",
-      "spend_cap_usd": 0.0537
+      "runs": 3,
+      "expected_cost_usd": 0.201,
+      "spend_cap_usd": 0.2211
     },
     {
       "id": "typesafe/jev-1.13",
       "price_per_m_input": 0.042,
       "context": 262144,
       "jobs": "all",
-      "spend_cap_usd": 0.1075
+      "runs": 3,
+      "expected_cost_usd": 0.201,
+      "spend_cap_usd": 0.2211
     },
     {
       "id": "cloudflare/clef-2",
       "price_per_m_input": 0.24,
       "context": 65536,
       "jobs": "all",
-      "spend_cap_usd": 0.6146
+      "runs": 1,
+      "expected_cost_usd": 0.3987,
+      "spend_cap_usd": 0.4386
     },
     {
       "id": "cloudflare/clef-flash",
       "price_per_m_input": 0.038,
       "context": 24576,
       "jobs": "all",
-      "spend_cap_usd": 0.0973
+      "runs": 3,
+      "expected_cost_usd": 0.1899,
+      "spend_cap_usd": 0.2089
     },
     {
       "id": "openai/gpt-6-luna-decisions",
       "price_per_m_input": 0.1,
       "context": 1050000,
       "jobs": "all",
-      "spend_cap_usd": 0.2561
+      "runs": 1,
+      "expected_cost_usd": 0.2207,
+      "spend_cap_usd": 0.2428
     },
     {
       "id": "google/gemini-decision-2",
       "price_per_m_input": 0.1,
       "context": 262144,
       "jobs": "all",
-      "spend_cap_usd": 0.2561
+      "runs": 3,
+      "expected_cost_usd": 0.357,
+      "spend_cap_usd": 0.3927
     },
     {
       "id": "liquid/d1.3",
       "price_per_m_input": 0.02,
       "context": 65536,
       "jobs": "all",
-      "spend_cap_usd": 0.0512
+      "runs": 3,
+      "expected_cost_usd": 0.0549,
+      "spend_cap_usd": 0.0604
     },
     {
       "id": "perplexity/guardian-1-decider",
@@ -59,9 +73,10 @@
       "jobs": [
         "guardrails"
       ],
-      "spend_cap_usd": 0.0132
+      "runs": 3,
+      "expected_cost_usd": 0.0159,
+      "spend_cap_usd": 0.0175
     }
   ],
-  "overall_stop_usd": 1.45,
-  "run1_gate_usd": 1.4
+  "overall_stop_usd": 1.85
 }

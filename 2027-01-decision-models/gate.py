@@ -1,8 +1,9 @@
 """Run 1 cost gate. Makes no API calls.
 
-After run 1 of every model, this adds up what run 1 really cost and projects the full
-3 runs (run 1 cost times 3). Runs 2 and 3 go ahead only if that projection is at or
-under the gate in config/models.json (run1_gate_usd, $1.40).
+After run 1 of every model, this adds up what run 1 really cost and projects each
+model's full cost (run 1 cost times that model's runs in config/models.json). Runs 2
+and 3 go ahead only if every model's projection is at or under its spend cap and the
+total is at or under overall_stop_usd.
 
 Examples:
     python gate.py                      # reads results/raw/calls_*_run1.jsonl
@@ -29,11 +30,10 @@ def main() -> None:
     args = ap.parse_args()
 
     cfg = json.loads((HERE / "config" / "models.json").read_text())
-    gate = float(cfg.get("run1_gate_usd", 1.40))
+    stop = float(cfg.get("overall_stop_usd", 1.85))
     raw = args.results_dir / "raw"
-    total = 0.0
-    missing = []
-    lines = []
+    projected = 0.0
+    missing, over, lines = [], [], []
     for model in load_models():
         path = raw / f"calls_{model_slug(model['id'])}_run1.jsonl"
         if not path.exists():
@@ -42,21 +42,29 @@ def main() -> None:
         recs = load_jsonl(path)
         cost = sum(float(r.get("cost") or 0) for r in recs)
         failed = sum(1 for r in recs if r.get("outcome") != "ok")
-        total += cost
-        lines.append(f"| {model['id']} | {len(recs)} | {failed} | ${cost:.4f} | ${cost * 3:.4f} | ${model.get('spend_cap_usd', 0):.4f} |")
-    projected = total * 3
-    proceed = not missing and projected <= gate
-    print("| Model | Run 1 calls | Not ok | Run 1 cost | Projected 3 runs | Cap |")
-    print("| --- | --- | --- | --- | --- | --- |")
+        runs = int(model.get("runs", 3))
+        cap = float(model.get("spend_cap_usd", stop))
+        proj = cost * runs
+        projected += proj
+        if proj > cap:
+            over.append(model["id"])
+        lines.append(
+            f"| {model['id']} | {runs} | {len(recs)} | {failed} | ${cost:.4f} | ${proj:.4f} | ${cap:.4f} |"
+        )
+    proceed = not missing and not over and projected <= stop
+    print("| Model | Runs | Run 1 calls | Not ok | Run 1 cost | Projected all runs | Cap |")
+    print("| --- | --- | --- | --- | --- | --- | --- |")
     print("\n".join(lines))
     print()
-    print(f"Run 1 total: ${total:.4f}. Projected for 3 runs: ${projected:.4f}. Gate: ${gate:.2f}.")
+    print(f"Projected total for all runs: ${projected:.4f}. Overall stop: ${stop:.2f}.")
     if missing:
         print(f"Run 1 results are missing for: {', '.join(missing)}. Runs 2 and 3 will not start.")
+    elif over:
+        print(f"Projected above its cap: {', '.join(over)}. Runs 2 and 3 will not start.")
     elif proceed:
-        print("Within the gate: runs 2 and 3 can go ahead.")
+        print("Within every cap and the overall stop: runs 2 and 3 can go ahead.")
     else:
-        print("Above the gate: runs 2 and 3 will not start. See 'If run 1 costs more than planned' in plan.md.")
+        print("Above the overall stop: runs 2 and 3 will not start.")
     if args.github_output:
         with args.github_output.open("a") as f:
             f.write(f"proceed={'true' if proceed else 'false'}\n")
