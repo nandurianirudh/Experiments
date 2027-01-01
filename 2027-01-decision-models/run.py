@@ -174,7 +174,7 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true", help="sample cases, run 1, saved to results/dryrun/")
     ap.add_argument("--cases", type=Path, help="JSONL test cases (default data/cases.jsonl)")
     ap.add_argument("--models", nargs="*", help="only these model ids")
-    ap.add_argument("--runs", type=int, default=3, help="total runs of the whole set (default 3)")
+    ap.add_argument("--runs", type=int, default=3, help="most runs of the whole set (default 3); a model with a lower runs value in config/models.json stops there")
     ap.add_argument("--run-list", help="only these run numbers, such as 1 or 2,3 (default all)")
     ap.add_argument("--concurrency", type=int, default=10, help="calls at a time (default 10)")
     ap.add_argument("--seed", type=int, default=20270101)
@@ -192,7 +192,7 @@ def main() -> None:
         pass
 
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    spend_limit = args.spend_limit or float(os.environ.get("SPEND_LIMIT_USD", "1.45"))
+    spend_limit = args.spend_limit or float(os.environ.get("SPEND_LIMIT_USD", "1.85"))
 
     models_cfg = load_models()
     tasks = load_tasks()
@@ -218,6 +218,8 @@ def main() -> None:
         order = cases[:]
         random.Random(args.seed + run).shuffle(order)
         for model in models_cfg:
+            if run > int(model.get("runs", args.runs)):
+                continue  # this model sees every case fewer times (runs in config/models.json)
             for case in order:
                 if not model_runs_job(model, case["job"]):
                     continue

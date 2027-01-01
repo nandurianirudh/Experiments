@@ -4,7 +4,7 @@ name: Run experiment
 # Calls paid APIs with the OPENROUTER_API_KEY secret, so it runs only for the repo owner,
 # and every job that holds the secret waits for his approval of the "experiments" environment.
 #
-# Full mode: run 1 for every model in parallel, then a cost gate, then runs 2 and 3
+# Full mode: run 1 for every model in parallel, then a cost gate, then runs 2 and 3 for the models set to 3 runs
 # (a second approval), then scoring and a results branch. Dry-run mode: run 1 on the
 # sample cases, then scoring.
 
@@ -63,6 +63,7 @@ jobs:
       contents: read
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      repeat: ${{ steps.matrix.outputs.repeat }}
       results: ${{ steps.matrix.outputs.results }}
     env:
       MODELS: ${{ inputs.models }}
@@ -101,8 +102,10 @@ jobs:
                   raise SystemExit(f"Unknown model ids: {sorted(unknown)}")
               models = [m for m in models if m["id"] in wanted]
           slug = lambda s: "".join(ch if ch.isalnum() or ch in "-." else "_" for ch in s)
-          matrix = [{"id": m["id"], "slug": slug(m["id"]), "cap": m.get("spend_cap_usd", 1.45)} for m in models]
+          matrix = [{"id": m["id"], "slug": slug(m["id"]), "cap": m.get("spend_cap_usd", 1.85)} for m in models]
+          repeat = [x for x, m in zip(matrix, models) if int(m.get("runs", 3)) > 1]
           print("matrix=" + json.dumps(matrix))
+          print("repeat=" + json.dumps(repeat))
           print("results=" + ("dryrun" if os.environ["MODE"] == "dry-run" else "raw"))
           PY
 
@@ -192,7 +195,7 @@ jobs:
   runs23:
     name: Runs 2 and 3 (${{ matrix.id }})
     needs: [plan, gate]
-    if: needs.gate.outputs.proceed == 'true'
+    if: needs.gate.outputs.proceed == 'true' && needs.plan.outputs.repeat != '[]'
     runs-on: ubuntu-latest
     environment: experiments
     timeout-minutes: 240
@@ -201,7 +204,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+        include: ${{ fromJSON(needs.plan.outputs.repeat) }}
     env:
       MODEL: ${{ matrix.id }}
       CAP: ${{ matrix.cap }}
@@ -325,7 +328,7 @@ jobs:
             echo
             if [ "$MODE" = "full" ]; then
               if [ "$GATE" = "true" ]; then
-                echo "Run 1 was within the cost gate, so runs 2 and 3 ran."
+                echo "Run 1 was within the cost gate, so runs 2 and 3 ran for the models set to 3 runs."
               else
                 echo "Runs 2 and 3 did not run: the run 1 cost gate did not pass, or run 1 did not finish. See the gate job."
               fi
