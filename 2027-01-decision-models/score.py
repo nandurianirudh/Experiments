@@ -1,6 +1,6 @@
 """Score Experiment 1 from the saved raw responses. Makes no API calls.
 
-Reads results/raw/calls.jsonl (or results/dryrun/ with --dry-run), joins each answer to its
+Reads every results/raw/calls_*.jsonl file (or results/dryrun/ with --dry-run), joins each answer to its
 label, and writes every agreed measure to CSV files. Rerun it any time: adding or dropping a
 measure never needs new calls, because the raw responses are kept whole.
 
@@ -228,16 +228,17 @@ def main() -> None:
     ap.add_argument("--cases", type=Path, help="JSONL cases with labels (default data/cases.jsonl)")
     ap.add_argument("--usd-inr", type=float, help="rupees per US dollar, for the INR columns")
     ap.add_argument("--rate-date", help="date of that exchange rate, written next to the results")
+    ap.add_argument("--results-dir", type=Path, default=HERE / "results", help="where results are (default results/)")
     args = ap.parse_args()
     if args.usd_inr and not args.rate_date:
         sys.exit("Give --rate-date with --usd-inr, so the report can state when the rate was taken.")
 
-    folder = HERE / "results" / ("dryrun" if args.dry_run else "raw")
-    raw_path = folder / "calls.jsonl"
+    folder = args.results_dir / ("dryrun" if args.dry_run else "raw")
     cases_path = args.cases or HERE / "data" / ("sample_cases.jsonl" if args.dry_run else "cases.jsonl")
-    if not raw_path.exists():
-        sys.exit(f"No raw results at {raw_path}. Run run.py first.")
-    records = load_jsonl(raw_path)
+    raw_files = sorted(folder.glob("calls*.jsonl"))
+    if not raw_files:
+        sys.exit(f"No raw results in {folder}. Run run.py first.")
+    records = [rec for path in raw_files for rec in load_jsonl(path)]
     cases = {c["case_id"]: c for c in load_jsonl(cases_path)}
 
     answers = answer_rows(records, cases)
@@ -257,7 +258,7 @@ def main() -> None:
     pii_recall(answers).to_csv(out_dir / "pii_recall.csv", index=False)
     business_metrics(answers, calls, args.usd_inr).to_csv(out_dir / "business_metrics.csv", index=False)
     meta = {
-        "raw_file": str(raw_path.relative_to(HERE)), "cases_file": str(cases_path.relative_to(HERE)),
+        "raw_files": [p.name for p in raw_files], "cases_file": cases_path.name,
         "records": len(records), "answers": len(answers),
         "usd_inr": args.usd_inr, "rate_date": args.rate_date, "bands_points": list(BANDS),
     }

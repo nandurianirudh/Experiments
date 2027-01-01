@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import httpx
 
@@ -23,7 +25,8 @@ FAKE_KEY = "sk-test-not-a-real-key"
 def fake_answers(body: dict, cases: dict[str, dict]) -> dict:
     """Answer every question right, with made-up probabilities, as the real API shapes them."""
     latest = body["state"]["latest_user_message"]
-    case = next(c for c in cases.values() if c["latest_message"] == latest)
+    keys = set(body["questions"])
+    case = next(c for c in cases.values() if c["latest_message"] == latest and set(c["labels"]) == keys)
     answers = {}
     for key, q in body["questions"].items():
         label = case["labels"][key]
@@ -124,6 +127,42 @@ class OfflineTests(unittest.TestCase):
         self.assertTrue((biz["confident_wrong_rate_10"] == 0).all())
         with tempfile.TemporaryDirectory() as tmp:
             mm.to_csv(Path(tmp) / "m.csv", index=False)
+
+    def test_full_case_set(self):
+        cases = run.load_jsonl(run.DEFAULT_CASES)
+        self.assertEqual(len(cases), 600)
+        self.assertEqual(len({c["case_id"] for c in cases}), 600)
+        for c in cases:
+            self.assertEqual(set(c["labels"]), set(self.tasks["jobs"][c["job"]]), c["case_id"])
+            self.assertEqual(c["turns"] == "single", not c["conversation"], c["case_id"])
+
+    def test_command_line_dry_run_and_scoring(self):
+        def handler(request):
+            body = json.loads(request.content)
+            return httpx.Response(200, json={
+                "id": "r", "model": body["model"], "provider": "test",
+                "answers": fake_answers(body, self.cases),
+                "usage": {"input_tokens": 400, "output_tokens": 0, "cost": 0.00001},
+            })
+
+        real_client = run.DecisionsClient
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": FAKE_KEY}), \
+                mock.patch.object(run, "DecisionsClient",
+                                  lambda key: real_client(key, base_wait_s=0, transport=httpx.MockTransport(handler))):
+            with mock.patch.object(sys, "argv", ["run.py", "--dry-run", "--yes", "--results-dir", tmp]):
+                run.main()
+            raw_files = sorted(Path(tmp, "dryrun").glob("calls_*.jsonl"))
+            self.assertEqual(len(raw_files), 9)
+            self.assertNotIn(FAKE_KEY, "".join(p.read_text() for p in raw_files))
+            with mock.patch.object(sys, "argv", ["score.py", "--dry-run", "--results-dir", tmp]):
+                score.main()
+            self.assertTrue(Path(tmp, "dryrun_scores", "business_metrics.csv").exists())
+            # Running again skips everything already saved.
+            with mock.patch.object(sys, "argv", ["run.py", "--dry-run", "--yes", "--results-dir", tmp]):
+                run.main()
+            lines = sum(len(p.read_text().splitlines()) for p in raw_files)
+            self.assertEqual(lines, 84)
 
     def test_refusal_fails_closed_for_guardrails(self):
         case = self.cases["sample-gr-easy-001"]

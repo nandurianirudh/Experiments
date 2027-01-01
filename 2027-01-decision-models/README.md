@@ -22,6 +22,10 @@
 
 ## Quick start
 
+From your phone: Actions, then **Run experiment**, mode `dry-run` first, approve the `experiments` environment, then open the results pull request from the link in the run summary. Full steps are in `plan.md`.
+
+On a laptop:
+
 ```
 pip install -r requirements.txt
 python -m unittest discover tests

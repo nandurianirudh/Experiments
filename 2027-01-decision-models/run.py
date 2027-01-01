@@ -76,13 +76,25 @@ def estimate_cost(body: dict, price_per_m: float) -> float:
     return chars / 4 / 1_000_000 * price_per_m
 
 
-def done_keys_and_spend(raw_path: Path) -> tuple[set, float]:
+def raw_file_for(out_dir: Path, model_id: str) -> Path:
+    """One JSONL file per model keeps every file well under GitHub's size limits."""
+    slug = "".join(ch if ch.isalnum() or ch in "-." else "_" for ch in model_id)
+    return out_dir / f"calls_{slug}.jsonl"
+
+
+def load_raw(out_dir: Path) -> list[dict]:
+    records = []
+    for path in sorted(out_dir.glob("calls*.jsonl")):
+        records.extend(load_jsonl(path))
+    return records
+
+
+def done_keys_and_spend(out_dir: Path) -> tuple[set, float]:
     done, spent = set(), 0.0
-    if raw_path.exists():
-        for rec in load_jsonl(raw_path):
-            spent += float(rec.get("cost") or 0)
-            if rec.get("outcome") in ("ok", "client_error"):
-                done.add((rec["case_id"], rec["model_requested"], rec["run"]))
+    for rec in load_raw(out_dir):
+        spent += float(rec.get("cost") or 0)
+        if rec.get("outcome") in ("ok", "client_error"):
+            done.add((rec["case_id"], rec["model_requested"], rec["run"]))
     return done, spent
 
 
@@ -118,6 +130,7 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=20270101)
     ap.add_argument("--spend-limit", type=float, help="US dollars; overrides SPEND_LIMIT_USD")
     ap.add_argument("--yes", action="store_true", help="skip the go-ahead prompt")
+    ap.add_argument("--results-dir", type=Path, default=HERE / "results", help="where results go (default results/)")
     args = ap.parse_args()
 
     try:
@@ -144,10 +157,9 @@ def main() -> None:
     cases = load_jsonl(cases_path)
     runs = args.runs or (1 if args.dry_run else 3)
 
-    out_dir = HERE / "results" / ("dryrun" if args.dry_run else "raw")
+    out_dir = args.results_dir / ("dryrun" if args.dry_run else "raw")
     out_dir.mkdir(parents=True, exist_ok=True)
-    raw_path = out_dir / "calls.jsonl"
-    done, already_spent = done_keys_and_spend(raw_path)
+    done, already_spent = done_keys_and_spend(out_dir)
 
     jobs = []
     for run in range(1, runs + 1):
@@ -164,7 +176,7 @@ def main() -> None:
     estimate = sum(estimate_cost(build_body(c, m["id"], tasks), m["price_per_m_input"]) for _, m, c in jobs)
     print(f"Cases: {len(cases)} from {cases_path.name} | models: {len(models_cfg)} | runs: {runs}")
     print(f"Calls to make: {len(jobs)} (already done and skipped: {len(done)})")
-    print(f"Estimated cost: ${estimate:.4f} | already spent in this file: ${already_spent:.4f} | limit: ${spend_limit:.2f}")
+    print(f"Estimated cost: ${estimate:.4f} | already spent in this folder: ${already_spent:.4f} | limit: ${spend_limit:.2f}")
     if not jobs:
         print("Nothing left to run.")
         return
@@ -188,7 +200,7 @@ def main() -> None:
         guard.add(result["cost"])
         record = make_record(run, model, case, body, result, version, client.saved_request_headers)
         with write_lock:
-            with raw_path.open("a", encoding="utf-8") as f:
+            with raw_file_for(out_dir, model["id"]).open("a", encoding="utf-8") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
             counts[result["outcome"]] += 1
 
@@ -213,16 +225,16 @@ def main() -> None:
         client.close()
 
     print(f"Done. ok={counts['ok']} client_error={counts['client_error']} failed={counts['failed']}")
-    print(f"Total charged in this file: ${guard.spent:.4f}. Raw data: {raw_path}")
+    print(f"Total charged in this folder: ${guard.spent:.4f}. Raw data: {out_dir}")
     if stopped_for_spend:
         print("Stopped early: the spend limit was reached. Run again with a higher limit to resume.")
-    print_summary(raw_path)
+    print_summary(out_dir)
 
 
-def print_summary(raw_path: Path) -> None:
+def print_summary(out_dir: Path) -> None:
     """Per model: calls by outcome, cost, refusals, one sample answer, and the first error seen."""
     by_model: dict[str, dict] = {}
-    for rec in load_jsonl(raw_path):
+    for rec in load_raw(out_dir):
         s = by_model.setdefault(
             rec["model_requested"],
             {"calls": 0, "ok": 0, "client_error": 0, "failed": 0, "cost": 0.0, "refusals": 0, "sample": None, "error": None},

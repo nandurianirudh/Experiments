@@ -13,7 +13,8 @@ Small, reproducible experiments by Nanduri V P S Anirudh (Anirudh Nanduri). Each
 - One dated folder per experiment, named `YYYY-MM-short-name`.
 - Each folder has its own `README.md`, `plan.md`, code, data and results.
 - `_template/` holds the starting README for a new experiment.
-- Secrets live only in a local `.env` file, which git ignores. Copy `.env.example` to start.
+- Secrets live only in a local `.env` file, which git ignores, or in the `experiments` environment on GitHub for runs started from the Actions tab. Copy `.env.example` to start.
+- `.github/workflows/run-experiment.yml` runs an experiment on GitHub when started by hand, and `tests.yml` runs the offline tests on every pull request.
 - Data is public or made up. Nothing from real people or any workplace.
 
 ## License

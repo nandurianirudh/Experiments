@@ -1,0 +1,174 @@
+name: Run experiment
+
+# Started by hand only, from the Actions tab (works from the GitHub phone app).
+# Calls paid APIs with the OPENROUTER_API_KEY secret, so it runs only for the
+# repo owner and only after he approves the "experiments" environment.
+
+on:
+  workflow_dispatch:
+    inputs:
+      experiment:
+        description: "Experiment folder, for example 2027-01-decision-models"
+        required: true
+        default: "2027-01-decision-models"
+        type: string
+      mode:
+        description: "Start with dry-run (10 sample cases, well under one cent)"
+        required: true
+        default: "dry-run"
+        type: choice
+        options:
+          - dry-run
+          - full
+      models:
+        description: "Optional: only these model ids, separated by spaces"
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: run-experiment
+  cancel-in-progress: false
+
+jobs:
+  owner-check:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Only the repo owner may start a paid run
+        env:
+          ACTOR: ${{ github.actor }}
+        run: |
+          if [ "$ACTOR" != "nandurianirudh" ]; then
+            echo "::error::This workflow calls paid APIs and runs only for nandurianirudh. It was started by $ACTOR."
+            exit 1
+          fi
+          echo "Started by the repo owner."
+
+  run:
+    needs: owner-check
+    runs-on: ubuntu-latest
+    environment: experiments
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      EXPERIMENT: ${{ inputs.experiment }}
+      MODE: ${{ inputs.mode }}
+      MODELS: ${{ inputs.models }}
+      SPEND_LIMIT_USD: "1.50"
+    steps:
+      - name: Check inputs
+        run: |
+          if ! [[ "$EXPERIMENT" =~ ^[0-9]{4}-[0-9]{2}-[a-z0-9-]+$ ]]; then
+            echo "::error::Experiment folder must look like 2027-01-decision-models."
+            exit 1
+          fi
+          if ! [[ "$MODELS" =~ ^[A-Za-z0-9._:/~\ -]*$ ]]; then
+            echo "::error::Model ids may only hold letters, digits and . _ : / ~ -"
+            exit 1
+          fi
+
+      - name: Check out the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check the experiment folder exists
+        run: |
+          if [ ! -f "$EXPERIMENT/run.py" ] || [ ! -f "$EXPERIMENT/score.py" ]; then
+            echo "::error::$EXPERIMENT has no run.py and score.py."
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install requirements
+        run: pip install -r "$EXPERIMENT/requirements.txt"
+
+      - name: Offline tests
+        working-directory: ${{ inputs.experiment }}
+        run: python -m unittest discover tests
+
+      - name: Run the experiment
+        id: run
+        working-directory: ${{ inputs.experiment }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::error::OPENROUTER_API_KEY is not set in the experiments environment."
+            exit 1
+          fi
+          args=(--yes)
+          if [ "$MODE" = "dry-run" ]; then args+=(--dry-run); fi
+          if [ -n "$MODELS" ]; then
+            read -r -a model_list <<< "$MODELS"
+            args+=(--models "${model_list[@]}")
+          fi
+          python run.py "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/run-log.txt"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Score the results
+        if: always() && steps.run.outcome != 'skipped'
+        working-directory: ${{ inputs.experiment }}
+        run: |
+          if [ "$MODE" = "dry-run" ]; then
+            python score.py --dry-run
+          else
+            python score.py
+          fi
+
+      - name: Save results to a new branch
+        id: save
+        if: always() && steps.run.outcome != 'skipped'
+        env:
+          BRANCH: results/${{ inputs.experiment }}-${{ github.run_id }}
+        run: |
+          if [ "$MODE" = "dry-run" ]; then
+            paths=("$EXPERIMENT/results/dryrun" "$EXPERIMENT/results/dryrun_scores")
+          else
+            paths=("$EXPERIMENT/results/raw" "$EXPERIMENT/results/scores")
+          fi
+          existing=()
+          for p in "${paths[@]}"; do [ -e "$p" ] && existing+=("$p"); done
+          if [ ${#existing[@]} -eq 0 ]; then
+            echo "No results were written, so there is nothing to save."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add -f "${existing[@]}"
+          git commit -m "Results: $EXPERIMENT ($MODE), run ${{ github.run_id }}"
+          git push origin "$BRANCH"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        if: always() && steps.run.outcome != 'skipped'
+        env:
+          BRANCH: ${{ steps.save.outputs.branch }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "## $EXPERIMENT ($MODE)"
+            echo
+            if [ -n "$BRANCH" ]; then
+              echo "Results are on branch \`$BRANCH\`."
+              echo
+              echo "[Open a pull request with the results](https://github.com/$REPO/compare/main...$BRANCH?expand=1)"
+            else
+              echo "No results branch was made."
+            fi
+            echo
+            if [ -f "$RUNNER_TEMP/run-log.txt" ]; then
+              echo "### Run log"
+              echo
+              echo '```'
+              tail -n 60 "$RUNNER_TEMP/run-log.txt"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -45,9 +45,32 @@ A refused question comes back as `{"type": "refusal"}` and counts as not answere
 - Labels and their rules are described in `data/LABELS.md`. Every label was checked by a second blind pass, and the two passes agreed on all 600. `data/REVIEW.md` lists the close calls and a fixed random sample of 60 cases for a human look before the full run.
 - Every case stays under about 1,500 tokens; most are one or two sentences.
 
-## Step by step on your laptop
+## Run from your phone
 
-One flow, start to finish. The dry run is the first command of the run itself.
+The "Run experiment" workflow does the whole run on GitHub, so nothing needs a laptop. It uses the `OPENROUTER_API_KEY` secret in the `experiments` environment, runs only for the repo owner, and waits for your approval before it starts.
+
+1. In the GitHub app (or github.com), open the Experiments repo and go to **Actions**.
+2. Pick **Run experiment**, then **Run workflow**. Keep the branch on `main`.
+3. Fill in the three boxes:
+    1. **Experiment folder:** `2027-01-decision-models`.
+    2. **Mode:** `dry-run` the first time.
+    3. **Models:** leave empty for all models.
+4. Tap **Run workflow**. The run waits at the `experiments` environment: open it and tap **Review deployments**, tick `experiments`, then **Approve and deploy**.
+5. When it finishes, open the run's **Summary**. It shows the run log, with each model's calls, refusals, cost and first error, and a link named "Open a pull request with the results".
+6. Tap the link and create the pull request. Merge it once you have looked at the numbers.
+7. If the dry run looks right, repeat steps 2 to 6 with **Mode** set to `full`. It takes about 35 to 40 minutes.
+
+Good to know:
+
+- Only one run goes at a time. A second one waits for the first to finish.
+- The run stops at 90 minutes, or once $1.50 has been charged, whichever comes first. Whatever was saved up to then still goes to the results branch.
+- A run started again from the phone starts fresh, because each run works on a clean copy of `main`. To resume a stopped full run without paying twice, merge its results pull request first, then start it again: calls already in `main` are skipped.
+- Once dry-run results are merged, another dry run finds nothing left to do. That is expected: the full run uses its own folder.
+- Results land on a new branch named `results/<folder>-<run number>`. The workflow cannot open the pull request itself, by your repo setting, so it gives you the link.
+
+## Or run on your laptop
+
+The same run, step by step from your own machine. The dry run is the first command of the run itself.
 
 1. **Clone** the repo (after this pull request is merged) and open a terminal in it:
 
@@ -127,7 +150,7 @@ Expected cost for the full run: about $0.40, which is what `run.py` estimates fr
 
 ## What every call saves
 
-`run.py` does no scoring. It writes one JSON line per call to `results/raw/calls.jsonl` (the dry run writes to `results/dryrun/`, which git ignores). Every line holds:
+`run.py` does no scoring. It writes one JSON line per call to `results/raw/`, one file per model (`calls_<model>.jsonl`, a few MB each, so every file stays well under GitHub's size limits). The dry run writes to `results/dryrun/` instead. Every line holds:
 
 | Group | Fields |
 | --- | --- |
